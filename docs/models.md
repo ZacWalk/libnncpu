@@ -1,6 +1,6 @@
 # Models
 
-What nnc can load, and how fast each one actually runs.
+What llmcpu can load, and how fast each one actually runs.
 For *why* the numbers look like this, see
 [docs/design.md](design.md) — particularly
 [the roofline](design.md#the-roofline) and
@@ -20,12 +20,12 @@ reads F32 / F16 / BF16, Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0 and Q4_K / Q5_K /
 Q6_K tensors. Mixed quantizations need the 32-element formats: a row that is
 not whole 256-element K-quant blocks (a 2112- or 704-wide down projection,
 say) falls back to Q5_0 or Q8_0. Anything packed is decoded once at load time
-into nnc's own layout, so the *source* quantization affects load time and
+into llmcpu's own layout, so the *source* quantization affects load time and
 disk size, not decode speed. That rules out the `IQ*` and `UD-IQ*` files and
 the lowest `Q2_K`/`Q3_K` ones; the plain `Q4_K_M`, `Q6_K` and `Q8_0` files load.
 
-`nnc --inspect-model <file>` will tell you whether a given file is loadable;
-`nnc --gemma-info <file>` prints the architecture, dimensions and the
+`llmcpu --inspect-model <file>` will tell you whether a given file is loadable;
+`llmcpu --gemma-info <file>` prints the architecture, dimensions and the
 resident size it would occupy.
 
 ## Measured performance
@@ -35,7 +35,7 @@ Release build, 8 threads, on the machine described under
 DDR4-2400), with nothing else running. Each model decoded 32 tokens after a
 32–33-token prompt asking why the sky is blue (`--gemma-prompt`). Every model
 and format was measured in one session, in three interleaved rounds, and the
-table gives the best round. `resident` is what nnc holds after its load-time
+table gives the best round. `resident` is what llmcpu holds after its load-time
 decode; decode is in ms/token. Sorted fastest first.
 
 | model | arch | file | `--q4` resident | `--q4` decode | `--q8` resident | `--q8` decode |
@@ -136,7 +136,7 @@ On code the drafter is confident more often, so a round checks more guesses,
 and E2B's replies come twice as fast even though a smaller share is kept.
 
 On a prose prompt, llama.cpp's own MTP keeps 29% of E2B's guesses with its
-default of three guesses and no confidence cut-off; nnc keeps 30% under
+default of three guesses and no confidence cut-off; llmcpu keeps 30% under
 those settings, which is how the default cut-off of 0.7 was chosen.
 
 ### Embedding models
@@ -205,14 +205,14 @@ Two practical consequences:
 | `dflash-*.gguf` | Block-diffusion drafters (a different speculative technique from MTP). The picker skips them. |
 | `mtp-*.gguf` on their own | MTP drafters load, but only help the model they were made for (`--draft`, or automatically); the picker skips them. |
 | other mixture-of-experts architectures | Only Gemma 4's experts are implemented; others are refused at load. That includes Qwen's (`qwen2moe`, `qwen3moe`, `qwen35moe`, `qwen3next`: Qwen3-30B-A3B, Qwen3.5/3.6-35B-A3B, Qwen3-Next). |
-| `qwen4exp` (Qwen3.8-Flash-Next) | A 125B mixture of experts (6B active) plus 51B of n-gram embeddings, with sparse attention, hyper-connections and 512 experts that nnc does not implement; in nnc's formats it would also need about 80–110 GB of RAM. Refused with a message that says so. Qwen3.8-27B is the Qwen 3.8 model nnc runs. |
+| `qwen4exp` (Qwen3.8-Flash-Next) | A 125B mixture of experts (6B active) plus 51B of n-gram embeddings, with sparse attention, hyper-connections and 512 experts that llmcpu does not implement; in llmcpu's formats it would also need about 80–110 GB of RAM. Refused with a message that says so. Qwen3.8-27B is the Qwen 3.8 model llmcpu runs. |
 | `mtp-Qwen*.gguf` | llama.cpp's Qwen3.5/3.8 MTP drafter on its own; refused. The MTP block inside a full Qwen3.5 file is skipped. |
 | Qwen3-Embedding, Qwen-VL | Qwen's text-embedding models (a `pooling_type`) and vision models (`qwen2vl`, `qwen3vl`, …) are refused. |
 
 ## Reproducing
 
 ```powershell
-.\exe\nnc.exe --q4 --gemma-prompt <file.gguf> "<prompt>" 33
+.\exe\llmcpu.exe --q4 --gemma-prompt <file.gguf> "<prompt>" 33
 ```
 
 `--gemma-prompt` runs the raw prompt, without a chat template, greedily, and

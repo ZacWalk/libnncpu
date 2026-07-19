@@ -38,4 +38,4 @@ jobs:
           cmake --build --preset release || exit /b 1
           cmake --preset debug || exit /b 1
           cmake --build --preset debug || exit /b 1
-          exe\nnc-d.exe --test || exit /b 1
+          exe\llmcpu-d.exe --test || exit /b 1

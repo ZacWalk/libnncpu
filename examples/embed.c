@@ -1,14 +1,14 @@
 /* embed.c — semantic search with a text-embedding model, in plain C.
  *
- *   nnc-embed embeddinggemma-300M-Q8_0.gguf "Which planet is known as the Red Planet?"
+ *   llmcpu-embed embeddinggemma-300M-Q8_0.gguf "Which planet is known as the Red Planet?"
  *
  * Embeds a few documents and the query, then ranks the documents by how
  * close their meaning is to the query's. Embeddings have unit length, so
  * the dot product of two is their cosine similarity. Everything it uses is
- * in nnc.h.
+ * in llmcpu.h.
  */
 
-#include "nnc.h"
+#include "llmcpu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +24,7 @@ static const char* const k_documents[] = {
 
 /* EmbeddingGemma wants the task in front of the text: one prefix for
  * search queries, another for the documents they are matched against. */
-static bool embed(const nnc_model* model, const char* prefix, const char* text, float* out, int n)
+static bool embed(const llmcpu_model* model, const char* prefix, const char* text, float* out, int n)
 {
 	const size_t a = strlen(prefix), b = strlen(text);
 	char* full = (char*)malloc(a + b);
@@ -32,15 +32,15 @@ static bool embed(const nnc_model* model, const char* prefix, const char* text, 
 	if (!full) return false;
 	memcpy(full, prefix, a);
 	memcpy(full + a, text, b);
-	ok = nnc_embed(model, full, a + b, out, n) == NNC_OK;
+	ok = llmcpu_embed(model, full, a + b, out, n) == LLMCPU_OK;
 	free(full);
 	return ok;
 }
 
 int main(int argc, char** argv)
 {
-	nnc_model* model = NULL;
-	nnc_model_info info;
+	llmcpu_model* model = NULL;
+	llmcpu_model_info info;
 	float* query = NULL;
 	float* doc = NULL;
 	float score[N_DOCS];
@@ -52,12 +52,12 @@ int main(int argc, char** argv)
 		fprintf(stderr, "usage: %s EMBEDDING-MODEL.gguf \"query\"\n", argv[0]);
 		return 2;
 	}
-	if (nnc_model_load(argv[1], NULL, &model) != NNC_OK)
+	if (llmcpu_model_load(argv[1], NULL, &model) != LLMCPU_OK)
 	{
-		fprintf(stderr, "cannot load %s: %s\n", argv[1], nnc_last_error());
+		fprintf(stderr, "cannot load %s: %s\n", argv[1], llmcpu_last_error());
 		return 1;
 	}
-	info = nnc_model_get_info(model);
+	info = llmcpu_model_get_info(model);
 	n = info.n_embd_out;
 	if (n == 0)
 	{
@@ -91,10 +91,10 @@ int main(int argc, char** argv)
 	goto done;
 
 failed:
-	fprintf(stderr, "error: %s\n", nnc_last_error());
+	fprintf(stderr, "error: %s\n", llmcpu_last_error());
 done:
 	free(query);
 	free(doc);
-	nnc_model_free(model);
+	llmcpu_model_free(model);
 	return rc;
 }
