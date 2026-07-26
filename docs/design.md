@@ -1,8 +1,13 @@
-# llmcpu — design
+# libnncpu — design
 
 This is the single source of truth for how llmcpu is put together. `README.md`
 is the front page (what it is, how to build, how to run) and `AGENTS.md`
 holds the house rules for making changes; both defer here for design detail.
+
+The repository is `libnncpu`. The implementation is named llmcpu throughout:
+the `libllmcpu` target, `src/libllmcpu`, the `llmcpu_*` API and the `llmcpu`
+executable. [nncpu](https://github.com/ZacWalk/nncpu) is a Rust port that keeps
+the same in-memory weight layouts.
 
 ---
 
