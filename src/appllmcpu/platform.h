@@ -90,7 +90,10 @@ struct interrupt_scope
 };
 
 // True once Ctrl-C was pressed during the current (or last) scope.
-inline bool platform_interrupted() { return platform_detail::interrupts.load() > 0; }
+inline bool platform_interrupted()
+{
+	return platform_detail::interrupts.load() > 0;
+}
 
 // ---- downloads ------------------------------------------------------------
 
@@ -102,8 +105,8 @@ using download_progress = bool (*)(uint64_t done, uint64_t total, void* user);
 // holds a partial download it is resumed where the server allows. `total`
 // is the size to expect when the server does not say. Windows uses WinHTTP;
 // Linux runs curl, or wget when curl is missing. On failure fills `error`.
-bool platform_download(const std::string& url, const std::string& dest, uint64_t total,
-                       download_progress progress, void* user, std::string& error);
+bool platform_download(const std::string& url, const std::string& dest, uint64_t total, download_progress progress,
+                       void* user, std::string& error);
 
 // Atomically move `source` over `destination` on the same volume.
 bool platform_replace_file(const std::string& source, const std::string& destination, std::string& error);

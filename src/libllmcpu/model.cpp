@@ -141,32 +141,27 @@ namespace
 
 	// Encode `take` F32 weights starting at flat offset `off` into `buf`,
 	// which holds all `n` weights of a tensor in `fmt`'s split layout.
-	void encode_chunk(const llmcpu_weight_format fmt, uint8_t* buf, const uint64_t n,
-	                  const float* src, const size_t off, const size_t take)
+	void encode_chunk(const llmcpu_weight_format fmt, uint8_t* buf, const uint64_t n, const float* src,
+	                  const size_t off, const size_t take)
 	{
 		switch (fmt)
 		{
 		case LLMCPU_WEIGHTS_Q8_0:
-			llmcpu_quantize_f32_to_q8_0(src,
-			                            reinterpret_cast<int8_t*>(buf) + off,
-			                            reinterpret_cast<uint16_t*>(buf + n) + off / 32,
-			                            take);
+			llmcpu_quantize_f32_to_q8_0(src, reinterpret_cast<int8_t*>(buf) + off,
+			                            reinterpret_cast<uint16_t*>(buf + n) + off / 32, take);
 			break;
 		case LLMCPU_WEIGHTS_Q4:
-			{
-				auto* scales = reinterpret_cast<uint16_t*>(buf + n / 2);
-				llmcpu_quantize_f32_to_q4_s(src, buf + off / 2,
-				                            scales + off / 32,
-				                            scales + n / 32 + off / 32,
-				                            take);
-				break;
-			}
+		{
+			auto* scales = reinterpret_cast<uint16_t*>(buf + n / 2);
+			llmcpu_quantize_f32_to_q4_s(src, buf + off / 2, scales + off / 32, scales + n / 32 + off / 32, take);
+			break;
+		}
 		default:
-			{
-				auto* bf = reinterpret_cast<llmcpu_bf16_t*>(buf);
-				for (size_t i = 0; i < take; ++i) bf[off + i] = llmcpu_f32_to_bf16(src[i]);
-				break;
-			}
+		{
+			auto* bf = reinterpret_cast<llmcpu_bf16_t*>(buf);
+			for (size_t i = 0; i < take; ++i) bf[off + i] = llmcpu_f32_to_bf16(src[i]);
+			break;
+		}
 		}
 	}
 
@@ -237,7 +232,7 @@ namespace
 		size_t block_bytes;
 		uint32_t block_elems;
 		uint64_t n;
-		bool to_f32; // vector role: write F32 straight into dst
+		bool to_f32;              // vector role: write F32 straight into dst
 		llmcpu_weight_format fmt; // matrix role: encode into this
 		uint8_t* dst;
 		std::atomic<bool> failed{false};
@@ -271,11 +266,10 @@ namespace
 		size_t elem = 1;
 		switch (t.type)
 		{
-		case LLMCPU_TYPE_F32: elem = 4;
-			break;
-		case LLMCPU_TYPE_BF16: elem = 2;
-			break;
-		default: elem = 1; // the int8 / nibble stream of the split layouts
+		case LLMCPU_TYPE_F32: elem = 4; break;
+		case LLMCPU_TYPE_BF16: elem = 2; break;
+		default:
+			elem = 1; // the int8 / nibble stream of the split layouts
 			break;
 		}
 		t.nb[0] = elem;
@@ -284,8 +278,7 @@ namespace
 
 	// Load tensor `name` for `r`. Absent tensors leave `out` null and return
 	// true; the caller decides which are required.
-	bool load_tensor(llmcpu_model& m, load_progress& prog, const std::string& name, const role r,
-	                 llmcpu_tensor*& out)
+	bool load_tensor(llmcpu_model& m, load_progress& prog, const std::string& name, const role r, llmcpu_tensor*& out)
 	{
 		out = nullptr;
 		const size_t idx = gguf_find_tensor(m.gguf, name);
@@ -300,8 +293,9 @@ namespace
 			                   "(it reads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K)",
 			                   name.c_str(), gguf_ggml_type_name(gt.ggml_type));
 		if (n == 0 || (n % be) != 0)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "tensor '%s' has %" PRIu64 " elements, not whole %u-element blocks",
-			                   name.c_str(), n, be);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT,
+			                   "tensor '%s' has %" PRIu64 " elements, not whole %u-element blocks", name.c_str(), n,
+			                   be);
 		const void* src = gguf_tensor_data(m.gguf, idx);
 		if (!src)
 			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "tensor '%s' lies outside the file (is the download incomplete?)",
@@ -316,7 +310,8 @@ namespace
 		const uint64_t n_mats = stacked ? gt.ne[2] : 1;
 		const uint64_t n_per = n / n_mats;
 		if (n_per % be != 0)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "tensor '%s' does not divide into whole-block matrices", name.c_str());
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "tensor '%s' does not divide into whole-block matrices",
+			                   name.c_str());
 
 		llmcpu_weight_format fmt = m.weights;
 		if (r != role::vector && fmt != LLMCPU_WEIGHTS_BF16 && (gt.ne[0] % 32) != 0)
@@ -326,9 +321,8 @@ namespace
 		t.type = (r == role::vector) ? LLMCPU_TYPE_F32 : fmt_type(fmt);
 		set_shape(t, gt);
 
-		const bool in_place = (r == role::vector)
-			                      ? gt.ggml_type == 0
-			                      : (fmt == LLMCPU_WEIGHTS_BF16 && gt.ggml_type == 30);
+		const bool in_place = (r == role::vector) ? gt.ggml_type == 0
+		                                          : (fmt == LLMCPU_WEIGHTS_BF16 && gt.ggml_type == 30);
 		if (in_place)
 		{
 			t.data = const_cast<void*>(src);
@@ -336,9 +330,9 @@ namespace
 		else
 		{
 			const size_t per_mat = (r == role::vector) ? static_cast<size_t>(n_per) * sizeof(float)
-				                       : fmt_bytes(fmt, n_per);
+			                                           : fmt_bytes(fmt, n_per);
 			const size_t total = per_mat * static_cast<size_t>(n_mats);
-			auto buf = std::unique_ptr<uint8_t[]>(new(std::nothrow) uint8_t[total]);
+			auto buf = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[total]);
 			if (!buf)
 				return llmcpu_fail(LLMCPU_ERR_OUT_OF_MEMORY, "out of memory decoding tensor '%s' (%.1f MB)",
 				                   name.c_str(), static_cast<double>(total) / (1024.0 * 1024.0));
@@ -378,7 +372,8 @@ namespace
 		if (t->n_dims != 1 || t->ne[0] != len)
 		{
 			if (li >= 0)
-				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.%s has %d values, expected %d", li, what, t->ne[0], len);
+				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.%s has %d values, expected %d", li, what, t->ne[0],
+				                   len);
 			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "%s has %d values, expected %d", what, t->ne[0], len);
 		}
 		return true;
@@ -390,10 +385,10 @@ namespace
 		if (t->n_dims != 2 || t->ne[0] != cols || (rows >= 0 && t->ne[1] != rows))
 		{
 			if (li >= 0)
-				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.%s is [%d, %d], expected [%d, %d]",
-				                   li, what, t->ne[0], t->ne[1], cols, rows);
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "%s is [%d, %d], expected [%d, %d]",
-			                   what, t->ne[0], t->ne[1], cols, rows);
+				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.%s is [%d, %d], expected [%d, %d]", li, what,
+				                   t->ne[0], t->ne[1], cols, rows);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "%s is [%d, %d], expected [%d, %d]", what, t->ne[0], t->ne[1],
+			                   cols, rows);
 		}
 		return true;
 	}
@@ -423,22 +418,19 @@ namespace
 
 	const uint16_t* q8_scales(const llmcpu_tensor* T)
 	{
-		return reinterpret_cast<const uint16_t*>(
-			static_cast<const int8_t*>(T->data)
-			+ static_cast<size_t>(T->ne[1]) * static_cast<size_t>(T->ne[0]));
+		return reinterpret_cast<const uint16_t*>(static_cast<const int8_t*>(T->data) +
+		                                         static_cast<size_t>(T->ne[1]) * static_cast<size_t>(T->ne[0]));
 	}
 
 	const uint16_t* q4_scales(const llmcpu_tensor* T)
 	{
-		return reinterpret_cast<const uint16_t*>(
-			static_cast<const uint8_t*>(T->data)
-			+ static_cast<size_t>(T->ne[1]) * static_cast<size_t>(T->ne[0]) / 2);
+		return reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(T->data) +
+		                                         static_cast<size_t>(T->ne[1]) * static_cast<size_t>(T->ne[0]) / 2);
 	}
 
 	const uint16_t* q4_biases(const llmcpu_tensor* T)
 	{
-		return q4_scales(T)
-			+ static_cast<size_t>(T->ne[1]) * (static_cast<size_t>(T->ne[0]) / 32);
+		return q4_scales(T) + static_cast<size_t>(T->ne[1]) * (static_cast<size_t>(T->ne[0]) / 32);
 	}
 
 	// Bytes of weight storage a gemv over `T` has to stream. Used only
@@ -479,8 +471,7 @@ void model_gemv(const llmcpu_tensor* T, const float* x, float* y)
 	const uint32_t rows = static_cast<uint32_t>(T->ne[1]);
 	if (T->type == LLMCPU_TYPE_Q8_0)
 	{
-		llmcpu_gemv_q8_0_f32x(static_cast<const int8_t*>(T->data), q8_scales(T),
-		                      x, y, rows, cols);
+		llmcpu_gemv_q8_0_f32x(static_cast<const int8_t*>(T->data), q8_scales(T), x, y, rows, cols);
 		return;
 	}
 	if (T->type == LLMCPU_TYPE_Q4_S)
@@ -490,8 +481,7 @@ void model_gemv(const llmcpu_tensor* T, const float* x, float* y)
 		LLMCPU_ASSERT(cols / 32 <= MAX_XSUM_BLOCKS);
 		alignas(32) float xsum[MAX_XSUM_BLOCKS];
 		llmcpu_block_sums_f32(x, xsum, cols);
-		llmcpu_gemv_q4_s_f32x(static_cast<const uint8_t*>(T->data), q4_scales(T),
-		                      q4_biases(T), x, xsum, y, rows, cols);
+		llmcpu_gemv_q4_s_f32x(static_cast<const uint8_t*>(T->data), q4_scales(T), q4_biases(T), x, xsum, y, rows, cols);
 		return;
 	}
 	llmcpu_gemv_bf16w_f32x(T->data, x, y, rows, cols);
@@ -501,14 +491,12 @@ void model_embed_row(const llmcpu_tensor* T, float* y, const int token, const si
 {
 	if (T->type == LLMCPU_TYPE_Q8_0)
 	{
-		llmcpu_embed_row_q8_0(y, static_cast<const int8_t*>(T->data),
-		                      q8_scales(T), token, n, scale);
+		llmcpu_embed_row_q8_0(y, static_cast<const int8_t*>(T->data), q8_scales(T), token, n, scale);
 		return;
 	}
 	if (T->type == LLMCPU_TYPE_Q4_S)
 	{
-		llmcpu_embed_row_q4_s(y, static_cast<const uint8_t*>(T->data),
-		                      q4_scales(T), q4_biases(T), token, n, scale);
+		llmcpu_embed_row_q4_s(y, static_cast<const uint8_t*>(T->data), q4_scales(T), q4_biases(T), token, n, scale);
 		return;
 	}
 	llmcpu_embed_row_bf16(y, T->data, token, n, scale);
@@ -530,7 +518,10 @@ namespace
 		const gguf_file& f = m.gguf;
 		auto& h = m.hparams;
 		const std::string& arch = h.arch;
-		auto akey = [&](const char* suffix) { return arch + "." + suffix; };
+		auto akey = [&](const char* suffix)
+		{
+			return arch + "." + suffix;
+		};
 
 		bool ok = kv_int(f, akey("context_length"), h.n_ctx);
 		ok = kv_int(f, akey("embedding_length"), h.n_embd) && ok;
@@ -539,17 +530,17 @@ namespace
 		if (!ok || h.n_embd <= 0 || h.n_layer <= 0 || h.n_head <= 0)
 			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT,
 			                   "the file lacks the basic %s dimensions (context length, embedding "
-			                   "length, block count, head count)", arch.c_str());
+			                   "length, block count, head count)",
+			                   arch.c_str());
 		if (h.n_ctx <= 0) h.n_ctx = 4096;
 
 		// A Qwen3.5 file may carry its multi-token-prediction block after the
 		// trunk, counted in block_count. llmcpu does not run it.
 		int n_nextn = 0;
-		if (h.arch_id == model_arch::qwen35 && kv_int(f, akey("nextn_predict_layers"), n_nextn) && n_nextn > 0
-			&& n_nextn < h.n_layer)
+		if (h.arch_id == model_arch::qwen35 && kv_int(f, akey("nextn_predict_layers"), n_nextn) && n_nextn > 0 &&
+		    n_nextn < h.n_layer)
 			h.n_layer -= n_nextn;
-		if (!kv_int(f, akey("attention.head_count_kv"), h.n_head_kv) || h.n_head_kv <= 0)
-			h.n_head_kv = h.n_head;
+		if (!kv_int(f, akey("attention.head_count_kv"), h.n_head_kv) || h.n_head_kv <= 0) h.n_head_kv = h.n_head;
 
 		// llama doesn't publish key_length; derive from rope.dimension_count or n_embd/n_head.
 		if (!kv_int(f, akey("attention.key_length"), h.head_dim) || h.head_dim <= 0)
@@ -560,8 +551,7 @@ namespace
 		}
 		if (!kv_float(f, akey("rope.freq_base"), h.rope_freq_base) || h.rope_freq_base <= 0)
 			h.rope_freq_base = 10000.0f;
-		if (!kv_float(f, akey("attention.layer_norm_rms_epsilon"), h.rms_eps) || h.rms_eps <= 0)
-			h.rms_eps = 1e-6f;
+		if (!kv_float(f, akey("attention.layer_norm_rms_epsilon"), h.rms_eps) || h.rms_eps <= 0) h.rms_eps = 1e-6f;
 
 		kv_int(f, akey("attention.key_length_swa"), h.head_dim_swa);
 		if (h.head_dim_swa <= 0) h.head_dim_swa = h.head_dim;
@@ -589,14 +579,16 @@ namespace
 		{
 			bool causal = false;
 			if (kv_bool(f, akey("attention.causal"), causal) && causal)
-				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "this %s file asks for causal attention", arch.c_str());
+				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "this %s file asks for causal attention",
+				                   arch.c_str());
 			// llama.cpp's pooling enum: 0 none, 1 mean, 2 cls, 3 last, 4 rank.
 			int pooling = static_cast<int>(model_pooling::mean);
 			kv_int(f, akey("pooling_type"), pooling);
 			if (pooling < 1 || pooling > 3)
 				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 				                   "the model pools its output with method %d; llmcpu does mean, first-token and "
-				                   "last-token pooling", pooling);
+				                   "last-token pooling",
+				                   pooling);
 			h.pooling = static_cast<model_pooling>(pooling);
 		}
 
@@ -608,19 +600,18 @@ namespace
 		if (!h.causal && h.shared_kv_layers > 0)
 			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 			                   "this %s model shares K/V between layers, which llmcpu does not support for "
-			                   "bidirectional models", arch.c_str());
+			                   "bidirectional models",
+			                   arch.c_str());
 
 		if (!kv_float(f, akey("attention.scale"), h.attention_scale) || h.attention_scale <= 0)
 		{
 			// Gemma 4 folds the scale into its q_norm (1.0). Gemma 3 27B scales
 			// by 1/sqrt(n_embd / n_head) rather than 1/sqrt(head_dim), per
 			// gemma_pytorch's config; everything else uses 1/sqrt(head_dim).
-			if (h.arch_id == model_arch::gemma4)
-				h.attention_scale = 1.0f;
+			if (h.arch_id == model_arch::gemma4) h.attention_scale = 1.0f;
 			else if (h.arch_id == model_arch::gemma3 && h.n_layer == 62)
 				h.attention_scale = 1.0f / std::sqrt(static_cast<float>(h.n_embd / h.n_head));
-			else
-				h.attention_scale = 1.0f / std::sqrt(static_cast<float>(h.head_dim));
+			else h.attention_scale = 1.0f / std::sqrt(static_cast<float>(h.head_dim));
 		}
 
 		// RoPE linear scaling: theta_i is scaled by `1 / factor` (i.e.
@@ -650,10 +641,10 @@ namespace
 			ok = kv_int(f, akey("ssm.group_count"), h.ssm_n_k) && ok;
 			ok = kv_int(f, akey("ssm.time_step_rank"), h.ssm_n_v) && ok;
 			ok = kv_int(f, akey("ssm.inner_size"), d_inner) && ok;
-			if (!ok || h.ssm_d_conv < 1 || h.ssm_d_conv > 16 || h.ssm_d_k <= 0 || h.ssm_d_k > 1024 || h.ssm_n_k <= 0
-				|| h.ssm_n_v <= 0 || h.ssm_n_v % h.ssm_n_k != 0 || d_inner <= 0 || d_inner % h.ssm_n_v != 0)
-				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "the file lacks or garbles the Gated DeltaNet dimensions (%s.ssm.*)",
-				                   arch.c_str());
+			if (!ok || h.ssm_d_conv < 1 || h.ssm_d_conv > 16 || h.ssm_d_k <= 0 || h.ssm_d_k > 1024 || h.ssm_n_k <= 0 ||
+			    h.ssm_n_v <= 0 || h.ssm_n_v % h.ssm_n_k != 0 || d_inner <= 0 || d_inner % h.ssm_n_v != 0)
+				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT,
+				                   "the file lacks or garbles the Gated DeltaNet dimensions (%s.ssm.*)", arch.c_str());
 			h.ssm_d_v = d_inner / h.ssm_n_v;
 		}
 		return true;
@@ -666,28 +657,30 @@ namespace
 	{
 		const auto& h = m.hparams;
 		const char* const names[] = {"attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta", "ssm_conv1d",
-		                             "ssm_dt", "ssm_a", "ssm_norm", "ssm_out"};
+		                             "ssm_dt",   "ssm_a",     "ssm_norm",  "ssm_out"};
 		const llmcpu_tensor* const parts[] = {L.ssm_qkv, L.ssm_gate, L.ssm_alpha, L.ssm_beta, L.ssm_conv1d,
-		                                   L.ssm_dt, L.ssm_a, L.ssm_norm, L.ssm_out};
+		                                      L.ssm_dt,  L.ssm_a,    L.ssm_norm,  L.ssm_out};
 		for (size_t i = 0; i < std::size(parts); ++i)
 			if (!parts[i])
-				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the model has no blk.%d.%s tensor for its Gated DeltaNet "
-				                   "layer", li, names[i]);
+				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
+				                   "the model has no blk.%d.%s tensor for its Gated DeltaNet "
+				                   "layer",
+				                   li, names[i]);
 		const int n_embd = h.n_embd;
 		const int v_dim = h.ssm_n_v * h.ssm_d_v;
 		const int conv_dim = 2 * h.ssm_n_k * h.ssm_d_k + v_dim;
-		if (!check_matrix(L.ssm_qkv, "attn_qkv", li, n_embd, conv_dim)
-			|| !check_matrix(L.ssm_gate, "attn_gate", li, n_embd, v_dim)
-			|| !check_matrix(L.ssm_alpha, "ssm_alpha", li, n_embd, h.ssm_n_v)
-			|| !check_matrix(L.ssm_beta, "ssm_beta", li, n_embd, h.ssm_n_v)
-			|| !check_matrix(L.ssm_conv1d, "ssm_conv1d", li, h.ssm_d_conv, conv_dim)
-			|| !check_vector(L.ssm_dt, "ssm_dt", li, h.ssm_n_v) || !check_vector(L.ssm_a, "ssm_a", li, h.ssm_n_v)
-			|| !check_vector(L.ssm_norm, "ssm_norm", li, h.ssm_d_v)
-			|| !check_matrix(L.ssm_out, "ssm_out", li, v_dim, n_embd))
+		if (!check_matrix(L.ssm_qkv, "attn_qkv", li, n_embd, conv_dim) ||
+		    !check_matrix(L.ssm_gate, "attn_gate", li, n_embd, v_dim) ||
+		    !check_matrix(L.ssm_alpha, "ssm_alpha", li, n_embd, h.ssm_n_v) ||
+		    !check_matrix(L.ssm_beta, "ssm_beta", li, n_embd, h.ssm_n_v) ||
+		    !check_matrix(L.ssm_conv1d, "ssm_conv1d", li, h.ssm_d_conv, conv_dim) ||
+		    !check_vector(L.ssm_dt, "ssm_dt", li, h.ssm_n_v) || !check_vector(L.ssm_a, "ssm_a", li, h.ssm_n_v) ||
+		    !check_vector(L.ssm_norm, "ssm_norm", li, h.ssm_d_v) ||
+		    !check_matrix(L.ssm_out, "ssm_out", li, v_dim, n_embd))
 			return false;
 
 		const size_t taps = static_cast<size_t>(h.ssm_d_conv) * static_cast<size_t>(conv_dim);
-		auto buf = std::unique_ptr<uint8_t[]>(new(std::nothrow) uint8_t[taps * sizeof(float)]);
+		auto buf = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[taps * sizeof(float)]);
 		if (!buf) return llmcpu_fail(LLMCPU_ERR_OUT_OF_MEMORY, "out of memory loading blk.%d.ssm_conv1d", li);
 		auto* t = reinterpret_cast<float*>(buf.get());
 		const auto* w = static_cast<const float*>(L.ssm_conv1d->data);
@@ -712,8 +705,8 @@ namespace
 
 		L.head_dim = L.attn_q_norm ? L.attn_q_norm->ne[0] : (L.sliding_window ? h.head_dim_swa : h.head_dim);
 		if (L.head_dim <= 0 || (L.head_dim & 1) != 0 || L.head_dim > 512)
-			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "blk.%d has head size %d; llmcpu supports even sizes up to 512",
-			                   li, L.head_dim);
+			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
+			                   "blk.%d has head size %d; llmcpu supports even sizes up to 512", li, L.head_dim);
 		if (!check_matrix(L.attn_q, "attn_q", li, n_embd, -1)) return false;
 		// Qwen3.5's projection gives each head its query, then a gate for
 		// the head's output.
@@ -721,8 +714,8 @@ namespace
 		const int per_head = L.attn_gated ? 2 * L.head_dim : L.head_dim;
 		const int q_rows = L.attn_q->ne[1];
 		if (q_rows % per_head != 0)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.attn_q has %d outputs, not whole heads of %d",
-			                   li, q_rows, per_head);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.attn_q has %d outputs, not whole heads of %d", li, q_rows,
+			                   per_head);
 		L.n_head = q_rows / per_head;
 		const int q_dim = L.n_head * L.head_dim;
 
@@ -753,23 +746,24 @@ namespace
 				                   "blk.%d shares a KV cache in a layer pattern llmcpu does not recognise", li);
 			const model_layer& S = m.layers[L.kv_layer];
 			if (S.head_dim != L.head_dim)
-				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "blk.%d shares a KV cache of a different head size", li);
+				return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "blk.%d shares a KV cache of a different head size",
+				                   li);
 			kv_dim = S.n_head_kv * S.head_dim;
 		}
 		if (kv_dim <= 0 || kv_dim % L.head_dim != 0)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has %d K/V outputs, not whole heads of %d",
-			                   li, kv_dim, L.head_dim);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has %d K/V outputs, not whole heads of %d", li, kv_dim,
+			                   L.head_dim);
 		L.n_head_kv = kv_dim / L.head_dim;
 		if (L.n_head % L.n_head_kv != 0)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has %d query heads for %d KV heads",
-			                   li, L.n_head, L.n_head_kv);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has %d query heads for %d KV heads", li, L.n_head,
+			                   L.n_head_kv);
 
-		if (!check_matrix(L.attn_output, "attn_output", li, q_dim, n_embd)
-			|| !check_vector(L.attn_q_norm, "attn_q_norm", li, L.head_dim)
-			|| !check_vector(L.attn_k_norm, "attn_k_norm", li, L.head_dim)
-			|| !check_vector(L.attn_q_b, "attn_q.bias", li, q_rows)
-			|| !check_vector(L.attn_k_b, "attn_k.bias", li, kv_dim)
-			|| !check_vector(L.attn_v_b, "attn_v.bias", li, kv_dim))
+		if (!check_matrix(L.attn_output, "attn_output", li, q_dim, n_embd) ||
+		    !check_vector(L.attn_q_norm, "attn_q_norm", li, L.head_dim) ||
+		    !check_vector(L.attn_k_norm, "attn_k_norm", li, L.head_dim) ||
+		    !check_vector(L.attn_q_b, "attn_q.bias", li, q_rows) ||
+		    !check_vector(L.attn_k_b, "attn_k.bias", li, kv_dim) ||
+		    !check_vector(L.attn_v_b, "attn_v.bias", li, kv_dim))
 			return false;
 
 		int n_rot = L.sliding_window ? h.rope_dim_swa : h.rope_dim;
@@ -778,8 +772,8 @@ namespace
 
 		// RoPE frequency factors: Llama 3's long-context scaling on every
 		// layer, Gemma 4's proportional RoPE on its global layers only.
-		const bool wants_freqs = h.arch_id == model_arch::llama
-			|| (h.arch_id == model_arch::gemma4 && !L.sliding_window);
+		const bool wants_freqs = h.arch_id == model_arch::llama ||
+		                         (h.arch_id == model_arch::gemma4 && !L.sliding_window);
 		if (wants_freqs && m.rope_freqs && m.rope_freqs->ne[0] == L.n_rot / 2)
 			L.rope_freqs = static_cast<const float*>(m.rope_freqs->data);
 		return true;
@@ -795,9 +789,9 @@ namespace
 		for (int li = 0; li < h.n_layer; ++li)
 		{
 			model_layer& L = m.layers[li];
-			if (!require(L.attn_norm, li, "attn_norm") || !require(L.ffn_norm, li, "ffn_norm")
-				|| !require(L.ffn_gate, li, "ffn_gate") || !require(L.ffn_up, li, "ffn_up")
-				|| !require(L.ffn_down, li, "ffn_down"))
+			if (!require(L.attn_norm, li, "attn_norm") || !require(L.ffn_norm, li, "ffn_norm") ||
+			    !require(L.ffn_gate, li, "ffn_gate") || !require(L.ffn_up, li, "ffn_up") ||
+			    !require(L.ffn_down, li, "ffn_down"))
 				return false;
 			if (!(L.rs_index >= 0 ? resolve_delta_net(m, L, li) : resolve_attention(m, L, li))) return false;
 
@@ -805,10 +799,11 @@ namespace
 			L.n_ff = L.ffn_gate->ne[1];
 			if (!check_matrix(L.ffn_up, "ffn_up", li, n_embd, L.n_ff)) return false;
 			if (!check_matrix(L.ffn_down, "ffn_down", li, L.n_ff, n_embd)) return false;
-			if (!check_vector(L.attn_norm, "attn_norm", li, n_embd) || !check_vector(L.ffn_norm, "ffn_norm", li, n_embd)
-				|| !check_vector(L.post_attention_norm, "post_attention_norm", li, n_embd)
-				|| !check_vector(L.post_ffw_norm, "post_ffw_norm", li, n_embd)
-				|| !check_vector(L.post_norm, "post_norm", li, n_embd))
+			if (!check_vector(L.attn_norm, "attn_norm", li, n_embd) ||
+			    !check_vector(L.ffn_norm, "ffn_norm", li, n_embd) ||
+			    !check_vector(L.post_attention_norm, "post_attention_norm", li, n_embd) ||
+			    !check_vector(L.post_ffw_norm, "post_ffw_norm", li, n_embd) ||
+			    !check_vector(L.post_norm, "post_norm", li, n_embd))
 				return false;
 			if (L.layer_output_scale && L.layer_output_scale->ne[0] < 1)
 				return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d.layer_output_scale is empty", li);
@@ -816,16 +811,16 @@ namespace
 			{
 				if (!L.inp_gate || !L.proj || h.ple_dim <= 0)
 					return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has half a per-layer-embedding block", li);
-				if (!check_matrix(L.inp_gate, "inp_gate", li, n_embd, h.ple_dim)
-					|| !check_matrix(L.proj, "proj", li, h.ple_dim, n_embd))
+				if (!check_matrix(L.inp_gate, "inp_gate", li, n_embd, h.ple_dim) ||
+				    !check_matrix(L.proj, "proj", li, h.ple_dim, n_embd))
 					return false;
 			}
 
 			if (L.ffn_gate_inp || L.ffn_gate_up_exps || L.ffn_gate_exps || L.ffn_up_exps || L.ffn_down_exps)
 			{
-				if (!L.ffn_gate_inp || !L.ffn_gate_inp_scale || !L.ffn_down_exps
-					|| !(L.ffn_gate_up_exps || (L.ffn_gate_exps && L.ffn_up_exps))
-					|| !L.pre_ffw_norm_2 || !L.post_ffw_norm_1 || !L.post_ffw_norm_2)
+				if (!L.ffn_gate_inp || !L.ffn_gate_inp_scale || !L.ffn_down_exps ||
+				    !(L.ffn_gate_up_exps || (L.ffn_gate_exps && L.ffn_up_exps)) || !L.pre_ffw_norm_2 ||
+				    !L.post_ffw_norm_1 || !L.post_ffw_norm_2)
 					return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 					                   "blk.%d has a mixture-of-experts layout llmcpu does not recognise", li);
 				const int n_expert = h.n_expert;
@@ -835,16 +830,16 @@ namespace
 					                   h.n_expert_used, n_expert, MAX_EXPERTS);
 				const int n_ff_exp = L.ffn_down_exps->ne[0];
 				if (n_ff_exp <= 0) return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "blk.%d has empty experts", li);
-				if (!check_matrix(L.ffn_gate_inp, "ffn_gate_inp", li, n_embd, n_expert)
-					|| !check_vector(L.ffn_gate_inp_scale, "ffn_gate_inp.scale", li, n_embd)
-					|| !check_experts(L.ffn_gate_up_exps, "ffn_gate_up_exps", li, n_embd, 2 * n_ff_exp, n_expert)
-					|| !check_experts(L.ffn_gate_exps, "ffn_gate_exps", li, n_embd, n_ff_exp, n_expert)
-					|| !check_experts(L.ffn_up_exps, "ffn_up_exps", li, n_embd, n_ff_exp, n_expert)
-					|| !check_experts(L.ffn_down_exps, "ffn_down_exps", li, n_ff_exp, n_embd, n_expert)
-					|| !check_vector(L.ffn_down_exps_scale, "ffn_down_exps.scale", li, n_expert)
-					|| !check_vector(L.pre_ffw_norm_2, "pre_ffw_norm_2", li, n_embd)
-					|| !check_vector(L.post_ffw_norm_1, "post_ffw_norm_1", li, n_embd)
-					|| !check_vector(L.post_ffw_norm_2, "post_ffw_norm_2", li, n_embd))
+				if (!check_matrix(L.ffn_gate_inp, "ffn_gate_inp", li, n_embd, n_expert) ||
+				    !check_vector(L.ffn_gate_inp_scale, "ffn_gate_inp.scale", li, n_embd) ||
+				    !check_experts(L.ffn_gate_up_exps, "ffn_gate_up_exps", li, n_embd, 2 * n_ff_exp, n_expert) ||
+				    !check_experts(L.ffn_gate_exps, "ffn_gate_exps", li, n_embd, n_ff_exp, n_expert) ||
+				    !check_experts(L.ffn_up_exps, "ffn_up_exps", li, n_embd, n_ff_exp, n_expert) ||
+				    !check_experts(L.ffn_down_exps, "ffn_down_exps", li, n_ff_exp, n_embd, n_expert) ||
+				    !check_vector(L.ffn_down_exps_scale, "ffn_down_exps.scale", li, n_expert) ||
+				    !check_vector(L.pre_ffw_norm_2, "pre_ffw_norm_2", li, n_embd) ||
+				    !check_vector(L.post_ffw_norm_1, "post_ffw_norm_1", li, n_embd) ||
+				    !check_vector(L.post_ffw_norm_2, "post_ffw_norm_2", li, n_embd))
 					return false;
 				L.n_ff_exp = n_ff_exp;
 			}
@@ -868,8 +863,8 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 	// --- architecture -------------------------------------------------
 	auto& h = m.hparams;
 	if (!kv_str(f, "general.architecture", h.arch))
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "'%s' does not say what model it holds (no general.architecture)",
-		                   path.c_str());
+		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
+		                   "'%s' does not say what model it holds (no general.architecture)", path.c_str());
 	if (h.arch == "gemma3") h.arch_id = model_arch::gemma3;
 	else if (h.arch == "gemma4") h.arch_id = model_arch::gemma4;
 	else if (h.arch == "llama") h.arch_id = model_arch::llama;
@@ -893,29 +888,34 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "the drafter does not say how wide its target model is");
 	}
 	else if (h.arch == "clip")
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
-		                   "'%s' is a vision projector (mmproj), not a language model", path.c_str());
+		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "'%s' is a vision projector (mmproj), not a language model",
+		                   path.c_str());
 	else if (h.arch == "qwen4exp")
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
-		                   "'%s' is Qwen3.8-Flash-Next (qwen4exp), whose sparse attention, hyper-connections, n-gram "
-		                   "embeddings and 512 experts llmcpu does not implement; llmcpu runs Qwen's dense models (qwen2, "
-		                   "qwen3 and qwen35, which includes Qwen3.8-27B)", path.c_str());
+		return llmcpu_fail(
+			LLMCPU_ERR_UNSUPPORTED_MODEL,
+			"'%s' is Qwen3.8-Flash-Next (qwen4exp), whose sparse attention, hyper-connections, n-gram "
+			"embeddings and 512 experts llmcpu does not implement; llmcpu runs Qwen's dense models (qwen2, "
+			"qwen3 and qwen35, which includes Qwen3.8-27B)",
+			path.c_str());
 	else if (h.arch == "qwen2moe" || h.arch == "qwen3moe" || h.arch == "qwen35moe" || h.arch == "qwen3next")
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
-		                   "'%s' is a mixture-of-experts Qwen model (%s); llmcpu runs Qwen's dense models (qwen2, qwen3 "
-		                   "and qwen35) and Gemma 4's experts only", path.c_str(), h.arch.c_str());
+		return llmcpu_fail(
+			LLMCPU_ERR_UNSUPPORTED_MODEL,
+			"'%s' is a mixture-of-experts Qwen model (%s); llmcpu runs Qwen's dense models (qwen2, qwen3 "
+			"and qwen35) and Gemma 4's experts only",
+			path.c_str(), h.arch.c_str());
 	else
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 		                   "'%s' is a '%s' model; llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, "
-		                   "gemma-embedding and gemma-embedding2", path.c_str(), h.arch.c_str());
-	const bool qwen = h.arch_id == model_arch::qwen2 || h.arch_id == model_arch::qwen3
-		|| h.arch_id == model_arch::qwen35;
+		                   "gemma-embedding and gemma-embedding2",
+		                   path.c_str(), h.arch.c_str());
+	const bool qwen = h.arch_id == model_arch::qwen2 || h.arch_id == model_arch::qwen3 ||
+	                  h.arch_id == model_arch::qwen35;
 
 	// Weights rotated by a Hadamard transform need the rotation undone at
 	// run time, which llmcpu does not do.
 	if (gguf_find_kv(f, "prism.hadamard.version"))
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
-		                   "'%s' holds Hadamard-rotated weights, which llmcpu cannot run", path.c_str());
+		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "'%s' holds Hadamard-rotated weights, which llmcpu cannot run",
+		                   path.c_str());
 	// Qwen3-Embedding is a qwen3 model that pools its output into a vector.
 	if (qwen && gguf_find_kv(f, h.arch + ".pooling_type"))
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
@@ -924,9 +924,8 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 	// Gemma 4's mixture of experts (a dense MLP plus routed experts) is the
 	// only one llmcpu runs; other architectures route differently.
 	int n_expert = 0;
-	if (h.arch_id != model_arch::gemma4
-		&& ((kv_int(f, h.arch + ".expert_count", n_expert) && n_expert > 0)
-			|| gguf_find_tensor(f, "blk.0.ffn_gate_inp.weight") != SIZE_MAX))
+	if (h.arch_id != model_arch::gemma4 && ((kv_int(f, h.arch + ".expert_count", n_expert) && n_expert > 0) ||
+	                                        gguf_find_tensor(f, "blk.0.ffn_gate_inp.weight") != SIZE_MAX))
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 		                   "'%s' is a mixture-of-experts %s model; llmcpu runs Gemma 4's experts only", path.c_str(),
 		                   h.arch.c_str());
@@ -940,8 +939,8 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 	if (!read_hparams(m)) return false;
 	// llama.cpp's mtp-*.gguf files for Qwen3.5 hold only the trailing
 	// multi-token-prediction block, with the embeddings it shares.
-	if (h.arch_id == model_arch::qwen35 && gguf_find_tensor(f, "blk.0.attn_norm.weight") == SIZE_MAX
-		&& gguf_find_tensor(f, "blk." + std::to_string(h.n_layer) + ".nextn.eh_proj.weight") != SIZE_MAX)
+	if (h.arch_id == model_arch::qwen35 && gguf_find_tensor(f, "blk.0.attn_norm.weight") == SIZE_MAX &&
+	    gguf_find_tensor(f, "blk." + std::to_string(h.n_layer) + ".nextn.eh_proj.weight") != SIZE_MAX)
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 		                   "'%s' holds only a Qwen multi-token-prediction drafter, which llmcpu does not run",
 		                   path.c_str());
@@ -973,30 +972,29 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 	// has no lm_head: EmbeddingGemma 2's output.weight projects the pooled
 	// state, and EmbeddingGemma's projections are dense_2 and dense_3.
 	const bool embedding = !h.causal;
-	if (!load("token_embd.weight", role::matrix, m.token_embd)
-		|| !load("output_norm.weight", role::vector, m.output_norm)
-		|| (!embedding && !load("output.weight", role::matrix, m.output))
-		|| !load("rope_freqs.weight", role::vector, m.rope_freqs)
-		|| !load("per_layer_token_embd.weight", role::matrix, m.per_layer_token_embd)
-		|| !load("per_layer_model_proj.weight", role::matrix, m.per_layer_model_proj)
-		|| !load("per_layer_proj_norm.weight", role::vector, m.per_layer_proj_norm))
+	if (!load("token_embd.weight", role::matrix, m.token_embd) ||
+	    !load("output_norm.weight", role::vector, m.output_norm) ||
+	    (!embedding && !load("output.weight", role::matrix, m.output)) ||
+	    !load("rope_freqs.weight", role::vector, m.rope_freqs) ||
+	    !load("per_layer_token_embd.weight", role::matrix, m.per_layer_token_embd) ||
+	    !load("per_layer_model_proj.weight", role::matrix, m.per_layer_model_proj) ||
+	    !load("per_layer_proj_norm.weight", role::vector, m.per_layer_proj_norm))
 		return false;
-	if (!m.token_embd)
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the model has no token_embd.weight");
-	if (!check_matrix(m.token_embd, "token_embd.weight", -1, h.n_embd, h.n_vocab)
-		|| !check_matrix(m.output, "output.weight", -1, h.n_embd, h.n_vocab)
-		|| !check_vector(m.output_norm, "output_norm.weight", -1, h.n_embd))
+	if (!m.token_embd) return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the model has no token_embd.weight");
+	if (!check_matrix(m.token_embd, "token_embd.weight", -1, h.n_embd, h.n_vocab) ||
+	    !check_matrix(m.output, "output.weight", -1, h.n_embd, h.n_vocab) ||
+	    !check_vector(m.output_norm, "output_norm.weight", -1, h.n_embd))
 		return false;
 
 	if (h.n_embd_target > 0)
 	{
-		if (!load("nextn.pre_projection.weight", role::matrix, m.nextn_pre)
-			|| !load("nextn.post_projection.weight", role::matrix, m.nextn_post))
+		if (!load("nextn.pre_projection.weight", role::matrix, m.nextn_pre) ||
+		    !load("nextn.post_projection.weight", role::matrix, m.nextn_post))
 			return false;
 		if (!m.nextn_pre || !m.nextn_post || !m.output_norm)
 			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the drafter lacks its input or output projection");
-		if (!check_matrix(m.nextn_pre, "nextn.pre_projection.weight", -1, 2 * h.n_embd_target, h.n_embd)
-			|| !check_matrix(m.nextn_post, "nextn.post_projection.weight", -1, h.n_embd, h.n_embd_target))
+		if (!check_matrix(m.nextn_pre, "nextn.pre_projection.weight", -1, 2 * h.n_embd_target, h.n_embd) ||
+		    !check_matrix(m.nextn_post, "nextn.post_projection.weight", -1, h.n_embd, h.n_embd_target))
 			return false;
 	}
 
@@ -1021,8 +1019,10 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the model has no output.weight projection");
 		int declared = 0;
 		if (kv_int(f, h.arch + ".embedding_length_out", declared) && declared != width)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "the model says its embeddings have %d values, but its "
-			                   "projections make %d", declared, width);
+			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT,
+			                   "the model says its embeddings have %d values, but its "
+			                   "projections make %d",
+			                   declared, width);
 		h.n_embd_out = width;
 	}
 
@@ -1034,9 +1034,9 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 		const int ple_total = h.ple_dim * h.n_layer;
 		if (h.ple_dim <= 0 || !m.per_layer_model_proj || !m.per_layer_proj_norm)
 			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "the per-layer embedding tables are incomplete");
-		if (!check_matrix(m.per_layer_token_embd, "per_layer_token_embd.weight", -1, ple_total, h.n_vocab)
-			|| !check_matrix(m.per_layer_model_proj, "per_layer_model_proj.weight", -1, h.n_embd, ple_total)
-			|| !check_vector(m.per_layer_proj_norm, "per_layer_proj_norm.weight", -1, h.ple_dim))
+		if (!check_matrix(m.per_layer_token_embd, "per_layer_token_embd.weight", -1, ple_total, h.n_vocab) ||
+		    !check_matrix(m.per_layer_model_proj, "per_layer_model_proj.weight", -1, h.n_embd, ple_total) ||
+		    !check_vector(m.per_layer_proj_norm, "per_layer_proj_norm.weight", -1, h.ple_dim))
 			return false;
 	}
 	else
@@ -1073,54 +1073,53 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 		if (h.sliding_window <= 0) L.sliding_window = false;
 
 		const std::string p = "blk." + std::to_string(li) + ".";
-		if (!load(p + "attn_norm.weight", role::vector, L.attn_norm)
-			|| !load(p + "ffn_norm.weight", role::vector, L.ffn_norm)
-			|| !load(p + "post_attention_norm.weight", role::vector, L.post_attention_norm)
-			|| !load(p + "post_ffw_norm.weight", role::vector, L.post_ffw_norm)
-			|| !load(p + "post_norm.weight", role::vector, L.post_norm)
-			|| !load(p + "attn_q_norm.weight", role::vector, L.attn_q_norm)
-			|| !load(p + "attn_k_norm.weight", role::vector, L.attn_k_norm)
-			|| !load(p + "layer_output_scale.weight", role::vector, L.layer_output_scale)
-			|| !load(p + "attn_q.weight", role::matrix, L.attn_q)
-			|| !load(p + "attn_output.weight", role::matrix, L.attn_output)
-			|| !load(p + "ffn_gate.weight", role::matrix, L.ffn_gate)
-			|| !load(p + "ffn_up.weight", role::matrix, L.ffn_up)
-			|| !load(p + "ffn_down.weight", role::matrix, L.ffn_down)
-			|| !load(p + "inp_gate.weight", role::matrix, L.inp_gate)
-			|| !load(p + "proj.weight", role::matrix, L.proj)
-			|| !load(p + "ffn_gate_inp.weight", role::vector, L.ffn_gate_inp)
-			|| !load(p + "ffn_gate_inp.scale", role::vector, L.ffn_gate_inp_scale)
-			|| !load(p + "ffn_gate_up_exps.weight", role::experts, L.ffn_gate_up_exps)
-			|| !load(p + "ffn_gate_exps.weight", role::experts, L.ffn_gate_exps)
-			|| !load(p + "ffn_up_exps.weight", role::experts, L.ffn_up_exps)
-			|| !load(p + "ffn_down_exps.weight", role::experts, L.ffn_down_exps)
-			|| !load(p + "ffn_down_exps.scale", role::vector, L.ffn_down_exps_scale)
-			|| !load(p + "pre_ffw_norm_2.weight", role::vector, L.pre_ffw_norm_2)
-			|| !load(p + "post_ffw_norm_1.weight", role::vector, L.post_ffw_norm_1)
-			|| !load(p + "post_ffw_norm_2.weight", role::vector, L.post_ffw_norm_2))
+		if (!load(p + "attn_norm.weight", role::vector, L.attn_norm) ||
+		    !load(p + "ffn_norm.weight", role::vector, L.ffn_norm) ||
+		    !load(p + "post_attention_norm.weight", role::vector, L.post_attention_norm) ||
+		    !load(p + "post_ffw_norm.weight", role::vector, L.post_ffw_norm) ||
+		    !load(p + "post_norm.weight", role::vector, L.post_norm) ||
+		    !load(p + "attn_q_norm.weight", role::vector, L.attn_q_norm) ||
+		    !load(p + "attn_k_norm.weight", role::vector, L.attn_k_norm) ||
+		    !load(p + "layer_output_scale.weight", role::vector, L.layer_output_scale) ||
+		    !load(p + "attn_q.weight", role::matrix, L.attn_q) ||
+		    !load(p + "attn_output.weight", role::matrix, L.attn_output) ||
+		    !load(p + "ffn_gate.weight", role::matrix, L.ffn_gate) ||
+		    !load(p + "ffn_up.weight", role::matrix, L.ffn_up) ||
+		    !load(p + "ffn_down.weight", role::matrix, L.ffn_down) ||
+		    !load(p + "inp_gate.weight", role::matrix, L.inp_gate) || !load(p + "proj.weight", role::matrix, L.proj) ||
+		    !load(p + "ffn_gate_inp.weight", role::vector, L.ffn_gate_inp) ||
+		    !load(p + "ffn_gate_inp.scale", role::vector, L.ffn_gate_inp_scale) ||
+		    !load(p + "ffn_gate_up_exps.weight", role::experts, L.ffn_gate_up_exps) ||
+		    !load(p + "ffn_gate_exps.weight", role::experts, L.ffn_gate_exps) ||
+		    !load(p + "ffn_up_exps.weight", role::experts, L.ffn_up_exps) ||
+		    !load(p + "ffn_down_exps.weight", role::experts, L.ffn_down_exps) ||
+		    !load(p + "ffn_down_exps.scale", role::vector, L.ffn_down_exps_scale) ||
+		    !load(p + "pre_ffw_norm_2.weight", role::vector, L.pre_ffw_norm_2) ||
+		    !load(p + "post_ffw_norm_1.weight", role::vector, L.post_ffw_norm_1) ||
+		    !load(p + "post_ffw_norm_2.weight", role::vector, L.post_ffw_norm_2))
 			return false;
 		// Layers that reuse an earlier layer's KV never read their own K/V
 		// projections, so those are not loaded at all.
-		if (li < h.n_layer_kv
-			&& (!load(p + "attn_k.weight", role::matrix, L.attn_k) || !load(p + "attn_v.weight", role::matrix, L.attn_v)))
+		if (li < h.n_layer_kv &&
+		    (!load(p + "attn_k.weight", role::matrix, L.attn_k) || !load(p + "attn_v.weight", role::matrix, L.attn_v)))
 			return false;
 		if (L.rs_index >= 0)
 		{
 			// The decay and write-strength rows are few, and steer the state
 			// for the rest of the sequence, so they stay F32 like a router.
-			if (!load(p + "attn_qkv.weight", role::matrix, L.ssm_qkv)
-				|| !load(p + "attn_gate.weight", role::matrix, L.ssm_gate)
-				|| !load(p + "ssm_alpha.weight", role::vector, L.ssm_alpha)
-				|| !load(p + "ssm_beta.weight", role::vector, L.ssm_beta)
-				|| !load(p + "ssm_conv1d.weight", role::vector, L.ssm_conv1d)
-				|| !load(p + "ssm_dt.bias", role::vector, L.ssm_dt)
-				|| !load(p + "ssm_a", role::vector, L.ssm_a)
-				|| !load(p + "ssm_norm.weight", role::vector, L.ssm_norm)
-				|| !load(p + "ssm_out.weight", role::matrix, L.ssm_out))
+			if (!load(p + "attn_qkv.weight", role::matrix, L.ssm_qkv) ||
+			    !load(p + "attn_gate.weight", role::matrix, L.ssm_gate) ||
+			    !load(p + "ssm_alpha.weight", role::vector, L.ssm_alpha) ||
+			    !load(p + "ssm_beta.weight", role::vector, L.ssm_beta) ||
+			    !load(p + "ssm_conv1d.weight", role::vector, L.ssm_conv1d) ||
+			    !load(p + "ssm_dt.bias", role::vector, L.ssm_dt) || !load(p + "ssm_a", role::vector, L.ssm_a) ||
+			    !load(p + "ssm_norm.weight", role::vector, L.ssm_norm) ||
+			    !load(p + "ssm_out.weight", role::matrix, L.ssm_out))
 				return false;
 		}
-		else if (!load(p + "attn_q.bias", role::vector, L.attn_q_b) || !load(p + "attn_k.bias", role::vector, L.attn_k_b)
-			|| !load(p + "attn_v.bias", role::vector, L.attn_v_b))
+		else if (!load(p + "attn_q.bias", role::vector, L.attn_q_b) ||
+		         !load(p + "attn_k.bias", role::vector, L.attn_k_b) ||
+		         !load(p + "attn_v.bias", role::vector, L.attn_v_b))
 		{
 			return false;
 		}
@@ -1146,10 +1145,10 @@ bool model_load(const std::string& path, llmcpu_model& m, const llmcpu_weight_fo
 	}
 	if (progress && !prog.cancelled && prog.reported < 1.0f) progress(1.0f, progress_user);
 
-	llmcpu_log(LLMCPU_LOG_INFO, "loaded %s: %s, %d layers, %d-token vocabulary, %.1f MB of %s weights decoded in %.1f s",
-	           m.name.c_str(), h.arch.c_str(), h.n_layer, h.n_vocab,
-	           static_cast<double>(m.decoded_bytes) / (1024.0 * 1024.0), fmt_name(fmt),
-	           static_cast<double>(llmcpu_time_us() - t0) / 1e6);
+	llmcpu_log(LLMCPU_LOG_INFO,
+	           "loaded %s: %s, %d layers, %d-token vocabulary, %.1f MB of %s weights decoded in %.1f s", m.name.c_str(),
+	           h.arch.c_str(), h.n_layer, h.n_vocab, static_cast<double>(m.decoded_bytes) / (1024.0 * 1024.0),
+	           fmt_name(fmt), static_cast<double>(llmcpu_time_us() - t0) / 1e6);
 	return true;
 }
 
@@ -1161,26 +1160,25 @@ namespace
 {
 	struct layer_scratch
 	{
-		float* normed; // [n_batch, n_embd]
-		float* q; // [n_batch, max_q_dim]
-		float* k_cur; // [n_batch, max_kv_dim]  pre-cache K
-		float* v_cur; // [n_batch, max_kv_dim]  pre-cache V
-		float* attn_out; // [n_batch, max_q_dim]
-		float* gate; // [n_batch, max_ff]
-		float* up; // [n_batch, max_ff]
-		float* scores; // [max_n_head, n_ctx]
-		float* ple_gate; // [n_batch, ple_dim]
-		float* ple_contrib; // [n_batch, n_embd]
-		float* xsum; // [n_batch, max_cols/32]  Q4 block sums
+		float* normed;              // [n_batch, n_embd]
+		float* q;                   // [n_batch, max_q_dim]
+		float* k_cur;               // [n_batch, max_kv_dim]  pre-cache K
+		float* v_cur;               // [n_batch, max_kv_dim]  pre-cache V
+		float* attn_out;            // [n_batch, max_q_dim]
+		float* gate;                // [n_batch, max_ff]
+		float* up;                  // [n_batch, max_ff]
+		float* scores;              // [max_n_head, n_ctx]
+		float* ple_gate;            // [n_batch, ple_dim]
+		float* ple_contrib;         // [n_batch, n_embd]
+		float* xsum;                // [n_batch, max_cols/32]  Q4 block sums
 		const float* ple_for_layer; // [n_batch, ple_dim] slice for this layer
-		int ple_stride; // element stride between tokens in ple_for_layer
+		int ple_stride;             // element stride between tokens in ple_for_layer
 	};
 
 	// Batched weight gemv: `n_tok` activation vectors against one pass
 	// over the weights. n_tok == 1 routes to the single-vector path.
-	void gemv_batch(const llmcpu_tensor* T, const float* X, const size_t x_stride,
-	                float* Y, const size_t y_stride, const int n_tok,
-	                float* xsum_scratch)
+	void gemv_batch(const llmcpu_tensor* T, const float* X, const size_t x_stride, float* Y, const size_t y_stride,
+	                const int n_tok, float* xsum_scratch)
 	{
 		const uint32_t cols = static_cast<uint32_t>(T->ne[0]);
 		const uint32_t rows = static_cast<uint32_t>(T->ne[1]);
@@ -1188,24 +1186,25 @@ namespace
 
 		if (T->type == LLMCPU_TYPE_Q8_0)
 		{
-			llmcpu_gemv_q8_0_f32x_batch(static_cast<const int8_t*>(T->data), q8_scales(T),
-			                            X, x_stride, Y, y_stride, rows, cols, nb);
+			llmcpu_gemv_q8_0_f32x_batch(static_cast<const int8_t*>(T->data), q8_scales(T), X, x_stride, Y, y_stride,
+			                            rows, cols, nb);
 			return;
 		}
 		if (T->type == LLMCPU_TYPE_Q4_S)
 		{
 			const size_t nblocks = cols / 32;
-			for (int t = 0; t < n_tok; ++t)
-				llmcpu_block_sums_f32(X + t * x_stride, xsum_scratch + t * nblocks, cols);
-			llmcpu_gemv_q4_s_f32x_batch(static_cast<const uint8_t*>(T->data), q4_scales(T),
-			                            q4_biases(T), X, x_stride,
+			for (int t = 0; t < n_tok; ++t) llmcpu_block_sums_f32(X + t * x_stride, xsum_scratch + t * nblocks, cols);
+			llmcpu_gemv_q4_s_f32x_batch(static_cast<const uint8_t*>(T->data), q4_scales(T), q4_biases(T), X, x_stride,
 			                            xsum_scratch, nblocks, Y, y_stride, rows, cols, nb);
 			return;
 		}
 		llmcpu_gemv_bf16w_f32x_batch(T->data, X, x_stride, Y, y_stride, rows, cols, nb);
 	}
 
-	const float* f32(const llmcpu_tensor* t) { return static_cast<const float*>(t->data); }
+	const float* f32(const llmcpu_tensor* t)
+	{
+		return static_cast<const float*>(t->data);
+	}
 
 	layer_scratch scratch_for(model_kv_cache& cache, const int ple_stride)
 	{
@@ -1229,8 +1228,8 @@ namespace
 	// One layer's attention over a batch of query tokens.
 	struct attn_job
 	{
-		const float* q; // [n_tok, n_head * head_dim]
-		float* out; // [n_tok, n_head * head_dim]
+		const float* q;   // [n_tok, n_head * head_dim]
+		float* out;       // [n_tok, n_head * head_dim]
 		const uint8_t* K; // the layer's cache: row pos % rows, kv_dim elements
 		const uint8_t* V;
 		size_t esize; // bytes per element: 2 (BF16) or 4
@@ -1296,8 +1295,7 @@ namespace
 	{
 		const auto& j = *static_cast<const attn_job*>(user);
 		for (uint32_t c = c0; c < c1; ++c)
-			for (int t = static_cast<int>(c); t < j.n_tok; t += j.n_chunks)
-				attend_token(j, t, j.scores + c * j.slot);
+			for (int t = static_cast<int>(c); t < j.n_tok; t += j.n_chunks) attend_token(j, t, j.scores + c * j.slot);
 	}
 
 	// Decode: one query, its (KV head, block) pairs shared out. Chunk c
@@ -1346,7 +1344,8 @@ namespace
 				llmcpu_rmsnorm_f32(r, X + static_cast<size_t>(t) * n_embd, static_cast<size_t>(n_embd), h.rms_eps);
 				for (int i = 0; i < n_embd; ++i) r[i] *= inv_sqrt * scale[i];
 				for (int e = 0; e < n_expert; ++e)
-					p[e] = llmcpu_dot_f32_simd(router + static_cast<size_t>(e) * n_embd, r, static_cast<size_t>(n_embd));
+					p[e] = llmcpu_dot_f32_simd(router + static_cast<size_t>(e) * n_embd, r,
+					                           static_cast<size_t>(n_embd));
 				llmcpu_softmax_f32_inplace(p, static_cast<size_t>(n_expert));
 				llmcpu_moe_top_k(p, n_expert, k, chosen + t * k, weight + t * k);
 				for (int j = 0; j < k; ++j) used[chosen[t * k + j] / 64] |= 1ull << (chosen[t * k + j] % 64);
@@ -1421,10 +1420,10 @@ namespace
 	// the pool, each running through the batch's tokens in order.
 	struct delta_net_job
 	{
-		float* state; // the layer's [n_v][d_v][d_k] matrices
+		float* state;     // the layer's [n_v][d_v][d_k] matrices
 		const float* qkv; // [n_tok, conv_dim]: unit q (scaled) | unit k | v
-		const float* gb; // [n_tok, 2 * n_v]: each head's decay, then its write strength
-		float* out; // [n_tok, n_v * d_v]
+		const float* gb;  // [n_tok, 2 * n_v]: each head's decay, then its write strength
+		float* out;       // [n_tok, n_v * d_v]
 		int n_tok, n_k, n_v, d_k, d_v;
 	};
 
@@ -1480,8 +1479,8 @@ namespace
 		float* gb = cache.sdn_gb.data();
 		std::memcpy(conv_in, history, hist * conv_dim * sizeof(float));
 		{
-			const uint64_t wb = weight_bytes(L.ssm_qkv) + weight_bytes(L.ssm_gate)
-				+ 2ull * static_cast<uint64_t>(n_v) * n_embd * sizeof(float);
+			const uint64_t wb = weight_bytes(L.ssm_qkv) + weight_bytes(L.ssm_gate) +
+			                    2ull * static_cast<uint64_t>(n_v) * n_embd * sizeof(float);
 			llmcpu_perf_scope ps(LLMCPU_PERF_DN_PROJ, wb);
 			gemv_batch(L.ssm_qkv, x, n_embd, conv_in + hist * conv_dim, conv_dim, n_tok, s.xsum);
 			gemv_batch(L.ssm_gate, x, n_embd, z, v_dim, n_tok, s.xsum);
@@ -1540,8 +1539,7 @@ namespace
 			// few hundred KB of work in all, dispatch would cost more than it saves.
 			if (n_v > 1 && static_cast<size_t>(n_tok) * state_floats >= (64u << 10))
 				llmcpu_parallel_for(static_cast<uint32_t>(n_v), delta_net_heads, &job);
-			else
-				delta_net_heads(0, static_cast<uint32_t>(n_v), &job);
+			else delta_net_heads(0, static_cast<uint32_t>(n_v), &job);
 
 			llmcpu_rmsnorm_gamma_multi_f32(o, o, static_cast<size_t>(n_tok) * n_v, static_cast<size_t>(h.ssm_d_v),
 			                               f32(L.ssm_norm), h.rms_eps);
@@ -1598,8 +1596,7 @@ namespace
 			if (!reuse_kv)
 			{
 				gemv_batch(L.attn_k, normed, n_embd, k, kv_dim, n_tok, s.xsum);
-				if (L.attn_v)
-					gemv_batch(L.attn_v, normed, n_embd, v, kv_dim, n_tok, s.xsum);
+				if (L.attn_v) gemv_batch(L.attn_v, normed, n_embd, v, kv_dim, n_tok, s.xsum);
 				else // Gemma 4 global layers without v_proj: V is the raw K projection
 					std::memcpy(v, k, sizeof(float) * static_cast<size_t>(kv_dim) * n_tok);
 			}
@@ -1619,14 +1616,14 @@ namespace
 		{
 			llmcpu_perf_scope ps(LLMCPU_PERF_NORM);
 			if (L.attn_q_norm)
-				llmcpu_rmsnorm_gamma_multi_f32(q, q, static_cast<size_t>(n_tok) * n_head,
-				                               head_dim, f32(L.attn_q_norm), h.rms_eps);
+				llmcpu_rmsnorm_gamma_multi_f32(q, q, static_cast<size_t>(n_tok) * n_head, head_dim, f32(L.attn_q_norm),
+				                               h.rms_eps);
 
 			if (!reuse_kv)
 			{
 				if (L.attn_k_norm)
-					llmcpu_rmsnorm_gamma_multi_f32(k, k, static_cast<size_t>(n_tok) * n_kv,
-					                               head_dim, f32(L.attn_k_norm), h.rms_eps);
+					llmcpu_rmsnorm_gamma_multi_f32(k, k, static_cast<size_t>(n_tok) * n_kv, head_dim,
+					                               f32(L.attn_k_norm), h.rms_eps);
 
 				// Gemma 4 also RMS-normalises V per head, with no learned gamma.
 				if (h.arch_id == model_arch::gemma4)
@@ -1645,14 +1642,13 @@ namespace
 		// layers only (HF scales rope_theta, not rope_local_base_freq).
 		{
 			llmcpu_perf_scope ps(LLMCPU_PERF_ATTN_ROPE);
-			const float layer_rope_scale = (h.arch_id == model_arch::gemma3 && L.sliding_window)
-				                               ? 1.0f
-				                               : h.rope_freq_scale;
+			const float layer_rope_scale = (h.arch_id == model_arch::gemma3 && L.sliding_window) ? 1.0f
+			                                                                                     : h.rope_freq_scale;
 			for (int t = 0; t < n_tok; ++t)
 			{
 				const float rpos = static_cast<float>(pos0 + t) * layer_rope_scale;
-				llmcpu_rope_f32(q + static_cast<size_t>(t) * q_dim, n_head, head_dim, L.n_rot, rpos, freq,
-				                h.rope_mode, L.rope_freqs);
+				llmcpu_rope_f32(q + static_cast<size_t>(t) * q_dim, n_head, head_dim, L.n_rot, rpos, freq, h.rope_mode,
+				                L.rope_freqs);
 				if (!reuse_kv)
 					llmcpu_rope_f32(k + static_cast<size_t>(t) * kv_dim, n_kv, head_dim, L.n_rot, rpos, freq,
 					                h.rope_mode, L.rope_freqs);
@@ -1771,9 +1767,8 @@ namespace
 	// Runs `n_tok` consecutive tokens (positions pos0 .. pos0+n_tok-1)
 	// through one transformer block. X is [n_tok, n_embd], token-major and
 	// contiguous; it is updated in place. n_tok == 1 is the decode path.
-	void layer_forward(const llmcpu_model& m, model_kv_cache& cache, const int li,
-	                   const int pos0, const int n_tok, float* X,
-	                   const layer_scratch& s)
+	void layer_forward(const llmcpu_model& m, model_kv_cache& cache, const int li, const int pos0, const int n_tok,
+	                   float* X, const layer_scratch& s)
 	{
 		const auto& h = m.hparams;
 		const model_layer& L = m.layers[li];
@@ -1795,8 +1790,8 @@ namespace
 		{
 			llmcpu_perf_scope ps(LLMCPU_PERF_NORM);
 			if (L.post_attention_norm)
-				llmcpu_rmsnorm_gamma_multi_f32(attn_out, attn_out, n_tok, n_embd,
-				                               f32(L.post_attention_norm), h.rms_eps);
+				llmcpu_rmsnorm_gamma_multi_f32(attn_out, attn_out, n_tok, n_embd, f32(L.post_attention_norm),
+				                               h.rms_eps);
 			llmcpu_add_inplace_f32(X, attn_out, n_embd_all);
 		}
 
@@ -1811,8 +1806,7 @@ namespace
 		float* gate = s.gate;
 		float* up = s.up;
 		{
-			llmcpu_perf_scope ps(LLMCPU_PERF_FFN_GATE_UP,
-			                     weight_bytes(L.ffn_gate) + weight_bytes(L.ffn_up));
+			llmcpu_perf_scope ps(LLMCPU_PERF_FFN_GATE_UP, weight_bytes(L.ffn_gate) + weight_bytes(L.ffn_up));
 			gemv_batch(L.ffn_gate, normed, n_embd, gate, n_ff, n_tok, s.xsum);
 			gemv_batch(L.ffn_up, normed, n_embd, up, n_ff, n_tok, s.xsum);
 		}
@@ -1821,8 +1815,7 @@ namespace
 			const size_t n_ff_all = static_cast<size_t>(n_tok) * n_ff;
 			if (h.arch_id == model_arch::gemma3 || h.arch_id == model_arch::gemma4)
 				llmcpu_gelu_mul_f32(gate, gate, up, n_ff_all);
-			else
-				llmcpu_swiglu_f32(gate, gate, up, n_ff_all);
+			else llmcpu_swiglu_f32(gate, gate, up, n_ff_all);
 		}
 
 		float* ffn_out = s.normed;
@@ -1847,8 +1840,7 @@ namespace
 		{
 			llmcpu_perf_scope ps(LLMCPU_PERF_NORM);
 			if (L.post_ffw_norm)
-				llmcpu_rmsnorm_gamma_multi_f32(ffn_out, ffn_out, n_tok, n_embd,
-				                               f32(L.post_ffw_norm), h.rms_eps);
+				llmcpu_rmsnorm_gamma_multi_f32(ffn_out, ffn_out, n_tok, n_embd, f32(L.post_ffw_norm), h.rms_eps);
 			llmcpu_add_inplace_f32(X, ffn_out, n_embd_all);
 		}
 
@@ -1857,8 +1849,7 @@ namespace
 		// x += post_norm(proj(g))
 		if (L.inp_gate && L.proj && s.ple_for_layer)
 		{
-			llmcpu_perf_scope ps(LLMCPU_PERF_PLE_LAYER,
-			                     weight_bytes(L.inp_gate) + weight_bytes(L.proj));
+			llmcpu_perf_scope ps(LLMCPU_PERF_PLE_LAYER, weight_bytes(L.inp_gate) + weight_bytes(L.proj));
 			const int ple_dim = L.inp_gate->ne[1]; // [n_embd, ple_dim]
 			float* g = s.ple_gate;
 			gemv_batch(L.inp_gate, X, n_embd, g, ple_dim, n_tok, s.xsum);
@@ -2044,13 +2035,16 @@ bool model_forward(const llmcpu_model& m, model_kv_cache& cache, const int* toke
 {
 	const auto& h = m.hparams;
 	if (n_tok <= 0 || n_tok > cache.n_batch)
-		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "%d tokens in one forward pass (at most %d)", n_tok, cache.n_batch);
+		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "%d tokens in one forward pass (at most %d)", n_tok,
+		                   cache.n_batch);
 	if (pos0 != cache.cur_pos)
-		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "position %d does not follow the cache (%d)", pos0, cache.cur_pos);
+		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "position %d does not follow the cache (%d)", pos0,
+		                   cache.cur_pos);
 	if (!h.causal && pos0 != 0)
 		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "a bidirectional model takes its whole sequence in one pass");
 	if (pos0 + n_tok > cache.n_ctx)
-		return llmcpu_fail(LLMCPU_ERR_CONTEXT_FULL, "%d more tokens do not fit the %d-token context", n_tok, cache.n_ctx);
+		return llmcpu_fail(LLMCPU_ERR_CONTEXT_FULL, "%d more tokens do not fit the %d-token context", n_tok,
+		                   cache.n_ctx);
 	for (int t = 0; t < n_tok; ++t)
 		if (tokens[t] < 0 || tokens[t] >= h.n_vocab)
 			return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "token %d is outside the vocabulary [0, %d)", tokens[t],
@@ -2090,9 +2084,8 @@ bool model_forward(const llmcpu_model& m, model_kv_cache& cache, const int* toke
 		{
 			const float tok_scale = std::sqrt(static_cast<float>(ple_dim));
 			for (int t = 0; t < n_tok; ++t)
-				model_embed_row(m.per_layer_token_embd,
-				                ple_inputs + static_cast<size_t>(t) * ple_total,
-				                tokens[t], static_cast<size_t>(ple_total), tok_scale);
+				model_embed_row(m.per_layer_token_embd, ple_inputs + static_cast<size_t>(t) * ple_total, tokens[t],
+				                static_cast<size_t>(ple_total), tok_scale);
 		}
 
 		gemv_batch(m.per_layer_model_proj, xp, h.n_embd, bproj, ple_total, n_tok, s.xsum);
@@ -2103,23 +2096,19 @@ bool model_forward(const llmcpu_model& m, model_kv_cache& cache, const int* toke
 
 		// Each layer's slice is an independent RMSNorm group, and the
 		// gamma is shared, so the whole batch is one call.
-		llmcpu_rmsnorm_gamma_multi_f32(bproj, bproj,
-		                               static_cast<size_t>(n_tok) * h.n_layer,
-		                               ple_dim, f32(m.per_layer_proj_norm), h.rms_eps);
+		llmcpu_rmsnorm_gamma_multi_f32(bproj, bproj, static_cast<size_t>(n_tok) * h.n_layer, ple_dim,
+		                               f32(m.per_layer_proj_norm), h.rms_eps);
 
 		if (have_table)
 		{
 			const float inv_sqrt2 = 1.0f / std::sqrt(2.0f);
-			for (size_t i = 0; i < ple_all; ++i)
-				ple_inputs[i] = (bproj[i] + ple_inputs[i]) * inv_sqrt2;
+			for (size_t i = 0; i < ple_all; ++i) ple_inputs[i] = (bproj[i] + ple_inputs[i]) * inv_sqrt2;
 		}
 	}
 
 	for (int li = 0; li < h.n_layer; ++li)
 	{
-		s.ple_for_layer = have_ple
-			                  ? cache.sple_inputs.data() + static_cast<size_t>(li) * ple_dim
-			                  : nullptr;
+		s.ple_for_layer = have_ple ? cache.sple_inputs.data() + static_cast<size_t>(li) * ple_dim : nullptr;
 		layer_forward(m, cache, li, pos0, n_tok, xp, s);
 	}
 
@@ -2219,10 +2208,12 @@ bool model_draft_init(const llmcpu_model& d, const llmcpu_model& t, model_kv_cac
 	const auto& th = t.hparams;
 	if (dh.n_embd_target <= 0)
 		return llmcpu_fail(LLMCPU_ERR_INVALID_ARGUMENT, "%s is not an MTP drafter", d.name.c_str());
-	if (th.arch_id != model_arch::gemma4 || !th.causal || th.n_embd_target > 0 || dh.n_embd_target != th.n_embd
-		|| dh.n_vocab != th.n_vocab)
-		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the drafter %s was not made for %s (it drafts for a Gemma 4 "
-		                   "model %d wide)", d.name.c_str(), t.name.c_str(), dh.n_embd_target);
+	if (th.arch_id != model_arch::gemma4 || !th.causal || th.n_embd_target > 0 || dh.n_embd_target != th.n_embd ||
+	    dh.n_vocab != th.n_vocab)
+		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
+		                   "the drafter %s was not made for %s (it drafts for a Gemma 4 "
+		                   "model %d wide)",
+		                   d.name.c_str(), t.name.c_str(), dh.n_embd_target);
 
 	// The drafter's sliding layers read the cache of the target's last
 	// sliding layer, and its global layers that of the last global layer.
@@ -2233,8 +2224,8 @@ bool model_draft_init(const llmcpu_model& d, const llmcpu_model& t, model_kv_cac
 	{
 		const model_layer& L = d.layers[li];
 		const int tl = L.sliding_window ? last_swa : last_global;
-		if (tl < 0 || L.head_dim != t.layers[tl].head_dim || L.n_head_kv != t.layers[tl].n_head_kv
-			|| (L.sliding_window && dh.sliding_window != th.sliding_window))
+		if (tl < 0 || L.head_dim != t.layers[tl].head_dim || L.n_head_kv != t.layers[tl].n_head_kv ||
+		    (L.sliding_window && dh.sliding_window != th.sliding_window))
 		{
 			dcache = model_kv_cache{};
 			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the drafter %s does not match the attention of %s",
@@ -2286,8 +2277,8 @@ int model_draft_step(const llmcpu_model& d, const llmcpu_model& t, model_kv_cach
 	{
 		uint64_t bytes = weight_bytes(d.nextn_pre) + weight_bytes(d.nextn_post) + weight_bytes(lm_head);
 		for (const model_layer& L : d.layers)
-			bytes += weight_bytes(L.attn_q) + weight_bytes(L.attn_output) + weight_bytes(L.ffn_gate)
-				+ weight_bytes(L.ffn_up) + weight_bytes(L.ffn_down);
+			bytes += weight_bytes(L.attn_q) + weight_bytes(L.attn_output) + weight_bytes(L.ffn_gate) +
+			         weight_bytes(L.ffn_up) + weight_bytes(L.ffn_down);
 		llmcpu_perf_add(LLMCPU_PERF_DRAFT, llmcpu_time_ns() - t0, bytes);
 	}
 	return best;

@@ -20,7 +20,7 @@ struct llmcpu_session
 {
 	const llmcpu_model* model = nullptr;
 	model_kv_cache cache;
-	std::vector<int> tokens; // the whole context
+	std::vector<int> tokens;   // the whole context
 	std::vector<float> hidden; // [n_embd] after tokens[cache.cur_pos - 1]
 	std::vector<float> logits; // [n_vocab]; also the argmax scratch
 	bool have_hidden = false;
@@ -50,9 +50,9 @@ struct llmcpu_session
 	// session must not move once initialised.
 	const llmcpu_model* draft = nullptr;
 	model_kv_cache dcache;
-	int n_draft = 0; // most tokens drafted per round
-	std::vector<float> draft_h; // [n_embd] the drafter's recurrent input
-	std::vector<int> verify_tokens; // [n_draft + 1] the token, then its drafts
+	int n_draft = 0;                  // most tokens drafted per round
+	std::vector<float> draft_h;       // [n_embd] the drafter's recurrent input
+	std::vector<int> verify_tokens;   // [n_draft + 1] the token, then its drafts
 	std::vector<float> verify_logits; // [(n_draft + 1) * n_vocab]
 };
 
@@ -71,10 +71,10 @@ constexpr float SESSION_DRAFT_P_MIN = 0.7f;
 llmcpu_status session_eval(llmcpu_session& s, const int* tokens, int n_tokens);
 const float* session_logits(llmcpu_session& s);
 int session_sample(llmcpu_session& s, const llmcpu_sampler_params& p);
-llmcpu_status session_generate(llmcpu_session& s, const int* prompt, int n_prompt,
-                               const llmcpu_generate_params& p, llmcpu_generate_result& r);
-llmcpu_status session_chat(llmcpu_session& s, const std::string& message,
-                           const llmcpu_generate_params& p, llmcpu_generate_result& r);
+llmcpu_status session_generate(llmcpu_session& s, const int* prompt, int n_prompt, const llmcpu_generate_params& p,
+                               llmcpu_generate_result& r);
+llmcpu_status session_chat(llmcpu_session& s, const std::string& message, const llmcpu_generate_params& p,
+                           llmcpu_generate_result& r);
 // A chat turn asking for `text` to be translated from `source` into
 // `target` (language codes, or names for models without a language list).
 llmcpu_status session_translate(llmcpu_session& s, const std::string& text, const std::string& source,
@@ -95,10 +95,10 @@ std::vector<int> session_turn_tokens(const model_vocab& v, const std::vector<int
 struct thought_split
 {
 	int open = -1, close = -1;
-	bool label = false; // a channel name line follows `open`
-	bool inside = false; // in the reasoning
+	bool label = false;     // a channel name line follows `open`
+	bool inside = false;    // in the reasoning
 	bool skip_line = false; // dropping the channel name line
-	bool trim = false; // dropping the newlines that open the reasoning or the answer
+	bool trim = false;      // dropping the newlines that open the reasoning or the answer
 
 	// Carry on from the end of `context`: inside the reasoning when the last
 	// marker in the current turn opened it.

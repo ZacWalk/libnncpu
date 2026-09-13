@@ -232,7 +232,7 @@ namespace
 		llmcpu_text_callback callback;
 		void* user;
 		std::string& pending;
-		std::string ready;
+		std::string ready{};
 		bool stopped = false; // the callback asked to stop; it is not called again
 
 		// False once the callback has asked to stop.
@@ -314,12 +314,9 @@ void utf8_take(std::string& pending, std::string& out, const bool final)
 			}
 			++k;
 		}
-		if (k == len)
-			out.append(pending, i, len);
-		else if (!broken && !final)
-			break; // the rest of this character has not arrived yet
-		else
-			out += replacement;
+		if (k == len) out.append(pending, i, len);
+		else if (!broken && !final) break; // the rest of this character has not arrived yet
+		else out += replacement;
 		i += k;
 	}
 	pending.erase(0, i);
@@ -330,11 +327,13 @@ bool session_init(llmcpu_session& s, const llmcpu_model& m, const llmcpu_session
 	if (m.hparams.n_embd_out > 0)
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 		                   "%s is a text-embedding model: it turns text into vectors (llmcpu_embed) rather than "
-		                   "generating text", m.name.c_str());
+		                   "generating text",
+		                   m.name.c_str());
 	if (m.hparams.n_embd_target > 0)
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL,
 		                   "%s is an MTP drafter: it speeds up the model it was made for (draft_model), and cannot "
-		                   "generate on its own", m.name.c_str());
+		                   "generate on its own",
+		                   m.name.c_str());
 	const int n_ctx = (p.n_ctx > 0) ? p.n_ctx : std::min(4096, m.hparams.n_ctx);
 	s.model = &m;
 	if (!model_kv_init(m, s.cache, n_ctx, MODEL_PREFILL_BATCH, p.kv_type == LLMCPU_KV_F32)) return false;
@@ -386,8 +385,7 @@ llmcpu_status session_eval(llmcpu_session& s, const int* tokens, const int n_tok
 	save_recurrent(s, size + static_cast<size_t>(n_tokens) - static_cast<size_t>(s.cache.cur_pos));
 	if (n_tokens > 0) s.tokens.insert(s.tokens.end(), tokens, tokens + n_tokens);
 	const llmcpu_status st = refresh(s);
-	if (st != LLMCPU_OK)
-		rollback(s, size);
+	if (st != LLMCPU_OK) rollback(s, size);
 	else if (n_tokens > 0)
 	{
 		// Generated text no longer runs on from here.
@@ -515,8 +513,7 @@ llmcpu_status session_generate(llmcpu_session& s, const int* prompt, const int n
 		const int pos = s.cache.cur_pos;
 		int k = std::min({s.n_draft, n_ctx - (pos + 1), s.cache.n_batch - 1});
 		if (p.max_tokens > 0) k = std::min(k, p.max_tokens - r.n_generated);
-		if (k < 1 || pos == 0 || !s.have_hidden || static_cast<int>(s.tokens.size()) != pos + 1)
-			return eval_pending(s);
+		if (k < 1 || pos == 0 || !s.have_hidden || static_cast<int>(s.tokens.size()) != pos + 1) return eval_pending(s);
 
 		int* vt = s.verify_tokens.data();
 		vt[0] = s.tokens.back();
@@ -804,8 +801,8 @@ namespace
 	llmcpu_status chat_turn(llmcpu_session& s, const std::string& message, const bool use_system,
 	                        const llmcpu_generate_params& p, llmcpu_generate_result& r)
 	{
-		const std::vector<int> turn = turn_tokens(s.model->vocab, s.tokens, use_system ? s.system_prompt : std::string(),
-		                                          message, s.thinking);
+		const std::vector<int> turn = turn_tokens(s.model->vocab, s.tokens,
+		                                          use_system ? s.system_prompt : std::string(), message, s.thinking);
 		return session_generate(s, turn.data(), static_cast<int>(turn.size()), p, r);
 	}
 
@@ -832,20 +829,29 @@ namespace
 	};
 
 	const language_entry k_languages[] = {
-		{"ar", "Arabic"}, {"bg", "Bulgarian"}, {"bn", "Bengali"}, {"ca", "Catalan"}, {"cs", "Czech"},
-		{"cy", "Welsh"}, {"da", "Danish"}, {"de", "German"}, {"el", "Greek"}, {"en", "English"},
-		{"es", "Spanish"}, {"et", "Estonian"}, {"eu", "Basque"}, {"fa", "Persian"}, {"fi", "Finnish"},
-		{"fr", "French"}, {"ga", "Irish"}, {"gl", "Galician"}, {"gu", "Gujarati"}, {"he", "Hebrew"},
-		{"hi", "Hindi"}, {"hr", "Croatian"}, {"hu", "Hungarian"}, {"hy", "Armenian"}, {"id", "Indonesian"},
-		{"is", "Icelandic"}, {"it", "Italian"}, {"ja", "Japanese"}, {"ka", "Georgian"}, {"kk", "Kazakh"},
-		{"km", "Khmer"}, {"kn", "Kannada"}, {"ko", "Korean"}, {"lt", "Lithuanian"}, {"lv", "Latvian"},
-		{"mk", "Macedonian"}, {"ml", "Malayalam"}, {"mn", "Mongolian"}, {"mr", "Marathi"}, {"ms", "Malay"},
-		{"my", "Burmese"}, {"nb", "Norwegian Bokmal"}, {"ne", "Nepali"}, {"nl", "Dutch"}, {"no", "Norwegian"},
-		{"pa", "Punjabi"}, {"pl", "Polish"}, {"pt", "Portuguese"}, {"ro", "Romanian"}, {"ru", "Russian"},
-		{"sk", "Slovak"}, {"sl", "Slovenian"}, {"sq", "Albanian"}, {"sr", "Serbian"}, {"sv", "Swedish"},
-		{"sw", "Swahili"}, {"ta", "Tamil"}, {"te", "Telugu"}, {"th", "Thai"}, {"tl", "Tagalog"},
-		{"tr", "Turkish"}, {"uk", "Ukrainian"}, {"ur", "Urdu"}, {"uz", "Uzbek"}, {"vi", "Vietnamese"},
-		{"zh", "Chinese"}, {"zu", "Zulu"},
+		{"ar", "Arabic"},     {"bg", "Bulgarian"},  {"bn", "Bengali"},
+		{"ca", "Catalan"},    {"cs", "Czech"},      {"cy", "Welsh"},
+		{"da", "Danish"},     {"de", "German"},     {"el", "Greek"},
+		{"en", "English"},    {"es", "Spanish"},    {"et", "Estonian"},
+		{"eu", "Basque"},     {"fa", "Persian"},    {"fi", "Finnish"},
+		{"fr", "French"},     {"ga", "Irish"},      {"gl", "Galician"},
+		{"gu", "Gujarati"},   {"he", "Hebrew"},     {"hi", "Hindi"},
+		{"hr", "Croatian"},   {"hu", "Hungarian"},  {"hy", "Armenian"},
+		{"id", "Indonesian"}, {"is", "Icelandic"},  {"it", "Italian"},
+		{"ja", "Japanese"},   {"ka", "Georgian"},   {"kk", "Kazakh"},
+		{"km", "Khmer"},      {"kn", "Kannada"},    {"ko", "Korean"},
+		{"lt", "Lithuanian"}, {"lv", "Latvian"},    {"mk", "Macedonian"},
+		{"ml", "Malayalam"},  {"mn", "Mongolian"},  {"mr", "Marathi"},
+		{"ms", "Malay"},      {"my", "Burmese"},    {"nb", "Norwegian Bokmal"},
+		{"ne", "Nepali"},     {"nl", "Dutch"},      {"no", "Norwegian"},
+		{"pa", "Punjabi"},    {"pl", "Polish"},     {"pt", "Portuguese"},
+		{"ro", "Romanian"},   {"ru", "Russian"},    {"sk", "Slovak"},
+		{"sl", "Slovenian"},  {"sq", "Albanian"},   {"sr", "Serbian"},
+		{"sv", "Swedish"},    {"sw", "Swahili"},    {"ta", "Tamil"},
+		{"te", "Telugu"},     {"th", "Thai"},       {"tl", "Tagalog"},
+		{"tr", "Turkish"},    {"uk", "Ukrainian"},  {"ur", "Urdu"},
+		{"uz", "Uzbek"},      {"vi", "Vietnamese"}, {"zh", "Chinese"},
+		{"zu", "Zulu"},
 	};
 
 	// "en", "pt_BR" or "German" -> the code (empty for a name) and English
@@ -949,8 +955,8 @@ bool thought_split::route(const int token, const std::string& piece, std::string
 	return inside;
 }
 
-llmcpu_status session_chat(llmcpu_session& s, const std::string& message,
-                           const llmcpu_generate_params& p, llmcpu_generate_result& r)
+llmcpu_status session_chat(llmcpu_session& s, const std::string& message, const llmcpu_generate_params& p,
+                           llmcpu_generate_result& r)
 {
 	return chat_turn(s, message, true, p, r);
 }
@@ -966,10 +972,11 @@ llmcpu_status session_translate(llmcpu_session& s, const std::string& text, cons
 		return code.empty() ? name : name + " (" + code + ")";
 	};
 	// TranslateGemma's prompt, word for word from its chat template.
-	const std::string message = "You are a professional " + label(src, src_code) + " to " + label(tgt, tgt_code)
-		+ " translator. Your goal is to accurately convey the meaning and nuances of the original " + src
-		+ " text while adhering to " + tgt + " grammar, vocabulary, and cultural sensitivities.\n"
-		+ "Produce only the " + tgt + " translation, without any additional explanations or commentary. "
-		+ "Please translate the following " + src + " text into " + tgt + ":\n\n\n" + trim(text);
+	const std::string message =
+		"You are a professional " + label(src, src_code) + " to " + label(tgt, tgt_code) +
+		" translator. Your goal is to accurately convey the meaning and nuances of the original " + src +
+		" text while adhering to " + tgt + " grammar, vocabulary, and cultural sensitivities.\n" + "Produce only the " +
+		tgt + " translation, without any additional explanations or commentary. " + "Please translate the following " +
+		src + " text into " + tgt + ":\n\n\n" + trim(text);
 	return chat_turn(s, message, false, p, r);
 }

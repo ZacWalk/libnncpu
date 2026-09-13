@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        # x64 alone: llmcpu emits x86-64 code. Both build llmcpu's C examples, which keep llmcpu.h valid C.
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Keep scratch files in the checkout (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $PWD 'tmp'
+          New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+          "TEMP=$scratch", "TMP=$scratch", "TMPDIR=$scratch" | Add-Content $env:GITHUB_ENV
+      - name: Keep scratch files in the checkout (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$PWD/tmp"
+          printf 'TEMP=%s\nTMP=%s\nTMPDIR=%s\n' "$PWD/tmp" "$PWD/tmp" "$PWD/tmp" >> "$GITHUB_ENV"
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake ninja-build
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\dd.ps1 test
+      - name: Build and test (Linux)
+        if: runner.os == 'Linux'
+        run: ./dd test
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: libnncpu-${{ runner.os }}-diagnostics
+          path: |
+            build/**/Testing/Temporary/*.log
+          if-no-files-found: warn
+          retention-days: 7

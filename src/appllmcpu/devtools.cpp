@@ -37,52 +37,42 @@ namespace
 		case GGUF_TYPE_UINT8:
 		case GGUF_TYPE_UINT16:
 		case GGUF_TYPE_UINT32:
-		case GGUF_TYPE_UINT64:
-			std::printf("%" PRIu64, v.u64);
-			break;
+		case GGUF_TYPE_UINT64: std::printf("%" PRIu64, v.u64); break;
 		case GGUF_TYPE_INT8:
 		case GGUF_TYPE_INT16:
 		case GGUF_TYPE_INT32:
-		case GGUF_TYPE_INT64:
-			std::printf("%" PRId64, v.i64);
-			break;
+		case GGUF_TYPE_INT64: std::printf("%" PRId64, v.i64); break;
 		case GGUF_TYPE_FLOAT32:
-		case GGUF_TYPE_FLOAT64:
-			std::printf("%g", v.f64);
-			break;
-		case GGUF_TYPE_BOOL:
-			std::printf("%s", v.u64 ? "true" : "false");
-			break;
+		case GGUF_TYPE_FLOAT64: std::printf("%g", v.f64); break;
+		case GGUF_TYPE_BOOL: std::printf("%s", v.u64 ? "true" : "false"); break;
 		case GGUF_TYPE_STRING:
-			{
-				// Truncate long strings (e.g. chat templates) for readability.
-				constexpr size_t MAX = 96;
-				if (v.str.size() <= MAX)
-					std::printf("\"%s\"", v.str.c_str());
-				else
-					std::printf("\"%.*s...\" (%zu chars)", static_cast<int>(MAX), v.str.c_str(), v.str.size());
-				break;
-			}
+		{
+			// Truncate long strings (e.g. chat templates) for readability.
+			constexpr size_t MAX = 96;
+			if (v.str.size() <= MAX) std::printf("\"%s\"", v.str.c_str());
+			else std::printf("\"%.*s...\" (%zu chars)", static_cast<int>(MAX), v.str.c_str(), v.str.size());
+			break;
+		}
 		case GGUF_TYPE_ARRAY:
+		{
+			static const char* const names[] = {"u8",   "i8",     "u16",   "i16", "u32", "i32", "f32",
+			                                    "bool", "string", "array", "u64", "i64", "f64"};
+			const char* etn = (v.arr_type <= GGUF_TYPE_FLOAT64) ? names[v.arr_type] : "?";
+			std::printf("array<%s>[%zu]", etn, v.arr.size());
+			const size_t show = v.arr.size() < 4 ? v.arr.size() : 4;
+			if (show > 0 && v.arr_type != GGUF_TYPE_ARRAY)
 			{
-				static const char* const names[] = {"u8", "i8", "u16", "i16", "u32", "i32", "f32", "bool",
-				                                    "string", "array", "u64", "i64", "f64"};
-				const char* etn = (v.arr_type <= GGUF_TYPE_FLOAT64) ? names[v.arr_type] : "?";
-				std::printf("array<%s>[%zu]", etn, v.arr.size());
-				const size_t show = v.arr.size() < 4 ? v.arr.size() : 4;
-				if (show > 0 && v.arr_type != GGUF_TYPE_ARRAY)
+				std::printf(" = { ");
+				for (size_t i = 0; i < show; ++i)
 				{
-					std::printf(" = { ");
-					for (size_t i = 0; i < show; ++i)
-					{
-						if (i) std::printf(", ");
-						print_value(v.arr[i]);
-					}
-					if (v.arr.size() > show) std::printf(", ...");
-					std::printf(" }");
+					if (i) std::printf(", ");
+					print_value(v.arr[i]);
 				}
-				break;
+				if (v.arr.size() > show) std::printf(", ...");
+				std::printf(" }");
 			}
+			break;
+		}
 		}
 	}
 
@@ -200,8 +190,8 @@ namespace
 		}
 		const double mean = n ? sum / static_cast<double>(n) : 0.0;
 		const double var = n ? (sum_sq / static_cast<double>(n)) - mean * mean : 0.0;
-		std::printf("  min=%+.4g max=%+.4g mean=%+.4g rms=%.4g", static_cast<double>(lo), static_cast<double>(hi),
-		            mean, std::sqrt(var > 0 ? var : 0.0));
+		std::printf("  min=%+.4g max=%+.4g mean=%+.4g rms=%.4g", static_cast<double>(lo), static_cast<double>(hi), mean,
+		            std::sqrt(var > 0 ? var : 0.0));
 		if (nan_count) std::printf(" nan=%" PRIu64, nan_count);
 		const uint64_t show = n < 6 ? n : 6;
 		std::printf("  first=[");
@@ -285,17 +275,13 @@ namespace
 			switch (v->type)
 			{
 			case GGUF_TYPE_FLOAT32:
-			case GGUF_TYPE_FLOAT64: std::snprintf(buf, sizeof(buf), "%.6g", v->f64);
-				break;
+			case GGUF_TYPE_FLOAT64: std::snprintf(buf, sizeof(buf), "%.6g", v->f64); break;
 			case GGUF_TYPE_INT8:
 			case GGUF_TYPE_INT16:
 			case GGUF_TYPE_INT32:
-			case GGUF_TYPE_INT64: std::snprintf(buf, sizeof(buf), "%" PRId64, v->i64);
-				break;
-			case GGUF_TYPE_ARRAY: std::snprintf(buf, sizeof(buf), "array[%zu]", v->arr.size());
-				break;
-			default: std::snprintf(buf, sizeof(buf), "%" PRIu64, v->u64);
-				break;
+			case GGUF_TYPE_INT64: std::snprintf(buf, sizeof(buf), "%" PRId64, v->i64); break;
+			case GGUF_TYPE_ARRAY: std::snprintf(buf, sizeof(buf), "array[%zu]", v->arr.size()); break;
+			default: std::snprintf(buf, sizeof(buf), "%" PRIu64, v->u64); break;
 			}
 			out = buf;
 			return true;
@@ -308,14 +294,16 @@ namespace
 		std::printf("architecture: %s\n", arch.c_str());
 		std::printf("name:         %s\n", kv_str("general.name", "(none)").c_str());
 		if (const gguf_value* vocab = gguf_find_kv(f, "tokenizer.ggml.tokens"); vocab && vocab->type == GGUF_TYPE_ARRAY)
-			std::printf("vocab:        %zu tokens (%s)\n", vocab->arr.size(), kv_str("tokenizer.ggml.model", "?").c_str());
-		for (const char* suffix : {"context_length", "embedding_length", "block_count", "attention.head_count",
-		                           "attention.head_count_kv", "attention.key_length", "feed_forward_length",
-		                           "rope.dimension_count", "rope.freq_base", "attention.layer_norm_rms_epsilon",
-		                           "expert_count"})
+			std::printf("vocab:        %zu tokens (%s)\n", vocab->arr.size(),
+			            kv_str("tokenizer.ggml.model", "?").c_str());
+		for (const char* suffix :
+		     {"context_length", "embedding_length", "block_count", "attention.head_count", "attention.head_count_kv",
+		      "attention.key_length", "feed_forward_length", "rope.dimension_count", "rope.freq_base",
+		      "attention.layer_norm_rms_epsilon", "expert_count"})
 		{
 			std::string val;
-			if (kv_num(arch + "." + suffix, val)) std::printf("  %-44s = %s\n", (arch + "." + suffix).c_str(), val.c_str());
+			if (kv_num(arch + "." + suffix, val))
+				std::printf("  %-44s = %s\n", (arch + "." + suffix).c_str(), val.c_str());
 		}
 
 		std::unordered_map<uint32_t, uint64_t> type_count, type_bytes;
@@ -342,20 +330,20 @@ namespace
 		std::printf("\ntensor name patterns (%zu unique):\n", pattern_order.size());
 		for (const auto& p : pattern_order) std::printf("  %4" PRIu64 "  %s\n", pattern_count[p], p.c_str());
 
-		const bool arch_ok = arch == "gemma4" || arch == "gemma3" || arch == "llama" || arch == "qwen2"
-			|| arch == "qwen3" || arch == "qwen35" || arch == "gemma-embedding" || arch == "gemma-embedding2"
-			|| arch == "gemma4-assistant";
+		const bool arch_ok = arch == "gemma4" || arch == "gemma3" || arch == "llama" || arch == "qwen2" ||
+		                     arch == "qwen3" || arch == "qwen35" || arch == "gemma-embedding" ||
+		                     arch == "gemma-embedding2" || arch == "gemma4-assistant";
 		bool types_ok = true;
 		for (const auto& [type, count] : type_count)
 			types_ok = types_ok && (type == 0 || type == 1 || type == 30 || llmcpu_quant_block_elems(type) > 0);
 		std::printf("\nllmcpu compatibility:\n");
 		std::printf("  architecture supported: %s\n",
-		            arch_ok ? "yes" : "no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, gemma-embedding, "
-		                              "gemma-embedding2 and gemma4-assistant drafters)");
+		            arch_ok ? "yes"
+		                    : "no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, gemma-embedding, "
+		                      "gemma-embedding2 and gemma4-assistant drafters)");
 		std::printf("  tensor types supported: %s\n",
-		            types_ok
-			            ? "yes"
-			            : "no  (llmcpu reads F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K; see above)");
+		            types_ok ? "yes"
+		                     : "no  (llmcpu reads F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K; see above)");
 		return 0;
 	}
 
@@ -386,8 +374,8 @@ namespace
 	void print_stats(const char* tag, const float* p, const size_t n)
 	{
 		const stats s = compute_stats(p, n);
-		std::printf("  %-26s n=%-6zu min=%+.4g max=%+.4g mean=%+.4g rms=%.4g\n", tag, n,
-		            static_cast<double>(s.lo), static_cast<double>(s.hi), s.mean, s.rms);
+		std::printf("  %-26s n=%-6zu min=%+.4g max=%+.4g mean=%+.4g rms=%.4g\n", tag, n, static_cast<double>(s.lo),
+		            static_cast<double>(s.hi), s.mean, s.rms);
 	}
 
 	std::string token_label(const llmcpu_model* m, const llmcpu_token t)
@@ -442,7 +430,9 @@ namespace
 	{
 		const auto& h = f.hparams;
 		std::printf("%s: arch=%s file_type=%d weights=%s\n", f.name.c_str(), h.arch.c_str(), h.file_type,
-		            f.weights == LLMCPU_WEIGHTS_Q4 ? "Q4" : f.weights == LLMCPU_WEIGHTS_BF16 ? "BF16" : "Q8_0");
+		            f.weights == LLMCPU_WEIGHTS_Q4     ? "Q4"
+		            : f.weights == LLMCPU_WEIGHTS_BF16 ? "BF16"
+		                                               : "Q8_0");
 		std::printf("  n_layer=%d n_embd=%d n_head=%d n_head_kv=%d head_dim=%d (swa=%d)\n", h.n_layer, h.n_embd,
 		            h.n_head, h.n_head_kv, h.head_dim, h.head_dim_swa);
 		std::printf("  rope: dim=%d (swa=%d) freq_base=%g (swa=%g) scale=%g mode=%s freq_factors=%s\n", h.rope_dim,
@@ -468,9 +458,9 @@ namespace
 			std::string open = v.always_thinks ? v.reply_open : v.reply_open_think;
 			for (size_t at = open.find('\n'); at != std::string::npos; at = open.find('\n', at + 2))
 				open.replace(at, 1, "\\n");
-			const std::string system = v.tok_think >= 0 ? "<|think|>"
-				: v.think_instructions.empty()          ? "-"
-				                                        : "\"" + v.think_instructions + "\"";
+			const std::string system = v.tok_think >= 0               ? "<|think|>"
+			                           : v.think_instructions.empty() ? "-"
+			                                                          : "\"" + v.think_instructions + "\"";
 			std::printf("\n  thinking: %s; the reply opens \"%s\"; the system turn starts %s",
 			            v.always_thinks ? "always" : "with --think", open.c_str(), system.c_str());
 		}
@@ -548,8 +538,7 @@ namespace
 		std::printf("  layer %d: sliding_window=%d q_dim=%d head_dim=%d n_head=%d n_rot=%d gated=%d\n", li,
 		            L0.sliding_window ? 1 : 0, q_dim, L0.head_dim, L0.n_head, L0.n_rot, L0.attn_gated ? 1 : 0);
 
-		std::vector<float> x(static_cast<size_t>(n_embd)), normed(x.size()),
-		                   q(static_cast<size_t>(L0.attn_q->ne[1]));
+		std::vector<float> x(static_cast<size_t>(n_embd)), normed(x.size()), q(static_cast<size_t>(L0.attn_q->ne[1]));
 		model_embed_row(f.token_embd, x.data(), token, x.size(), h.embd_scale);
 		print_stats("embed * scale", x.data(), x.size());
 		llmcpu_rmsnorm_gamma_multi_f32(normed.data(), x.data(), 1, x.size(),
@@ -574,8 +563,8 @@ namespace
 			print_stats("Q after q_norm", q.data(), q.size());
 		}
 		llmcpu_rope_f32(q.data(), static_cast<uint32_t>(L0.n_head), static_cast<uint32_t>(L0.head_dim),
-		                static_cast<uint32_t>(L0.n_rot), 0.0f, L0.sliding_window ? h.rope_freq_base_swa : h.rope_freq_base,
-		                h.rope_mode, L0.rope_freqs);
+		                static_cast<uint32_t>(L0.n_rot), 0.0f,
+		                L0.sliding_window ? h.rope_freq_base_swa : h.rope_freq_base, h.rope_mode, L0.rope_freqs);
 		print_stats("Q after RoPE (pos 0)", q.data(), q.size());
 		return 0;
 	}
@@ -705,7 +694,8 @@ namespace
 		}
 		const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
-		const int32_t n_all = llmcpu_tokenize(model, text.data(), text.size(), llmcpu_token_bos(model) >= 0, nullptr, 0);
+		const int32_t n_all = llmcpu_tokenize(model, text.data(), text.size(), llmcpu_token_bos(model) >= 0, nullptr,
+		                                      0);
 		std::vector<llmcpu_token> toks(static_cast<size_t>(n_all > 0 ? n_all : 0));
 		llmcpu_tokenize(model, text.data(), text.size(), llmcpu_token_bos(model) >= 0, toks.data(), n_all);
 		if (static_cast<int>(toks.size()) > max_tokens) toks.resize(static_cast<size_t>(max_tokens));
@@ -729,7 +719,8 @@ namespace
 		progress_bar bar("Scoring");
 		for (size_t i = 0; i + 1 < toks.size(); ++i)
 		{
-			const float* logits = (llmcpu_session_eval(s, &toks[i], 1) == LLMCPU_OK) ? llmcpu_session_logits(s) : nullptr;
+			const float* logits = (llmcpu_session_eval(s, &toks[i], 1) == LLMCPU_OK) ? llmcpu_session_logits(s)
+			                                                                         : nullptr;
 			if (!logits)
 			{
 				bar.finish("failed");
@@ -746,8 +737,8 @@ namespace
 		}
 		bar.finish("done");
 		const double n = static_cast<double>(toks.size() - 1);
-		std::printf("perplexity %.4f over %zu tokens (mean NLL %.4f) in %.1f s\n", std::exp(nll / n),
-		            toks.size() - 1, nll / n, static_cast<double>(llmcpu_time_us() - t0) / 1e6);
+		std::printf("perplexity %.4f over %zu tokens (mean NLL %.4f) in %.1f s\n", std::exp(nll / n), toks.size() - 1,
+		            nll / n, static_cast<double>(llmcpu_time_us() - t0) / 1e6);
 		llmcpu_session_free(s);
 		return 0;
 	}
@@ -762,20 +753,20 @@ int run_devtool(const app_options& o)
 	case app_mode::gguf_stats: return gguf_stats(a[0], a.size() > 1 ? a[1] : std::string());
 	case app_mode::inspect_model: return inspect_model(a[0]);
 	case app_mode::inspect_all:
+	{
+		const std::vector<std::string> models = find_models();
+		if (models.empty())
 		{
-			const std::vector<std::string> models = find_models();
-			if (models.empty())
-			{
-				ui_error("no .gguf models found");
-				return 1;
-			}
-			for (const std::string& m : models)
-			{
-				std::printf("\n========== %s ==========\n", m.c_str());
-				inspect_model(m);
-			}
-			return 0;
+			ui_error("no .gguf models found");
+			return 1;
 		}
+		for (const std::string& m : models)
+		{
+			std::printf("\n========== %s ==========\n", m.c_str());
+			inspect_model(m);
+		}
+		return 0;
+	}
 	default: break;
 	}
 
@@ -798,52 +789,50 @@ int run_devtool(const app_options& o)
 	case app_mode::forward:
 		if (a.size() < 2 || parse_token(a[1], model, token)) rc = forward(model, token);
 		break;
-	case app_mode::tokenize:
-		rc = tokenize(model, a[1]);
-		break;
+	case app_mode::tokenize: rc = tokenize(model, a[1]); break;
 	case app_mode::prompt:
 	case app_mode::gen:
-		{
-			if ((a.size() > 2 && !parse_count(a[2], "token count", n_predict))
-				|| (a.size() > 3 && !parse_count(a[3], "context size", n_ctx)))
-				break;
-			std::vector<llmcpu_token> prompt;
-			if (o.mode == app_mode::prompt)
-			{
-				const int32_t n = llmcpu_tokenize(model, a[1].data(), a[1].size(), llmcpu_token_bos(model) >= 0, nullptr, 0);
-				prompt.resize(static_cast<size_t>(n > 0 ? n : 0));
-				llmcpu_tokenize(model, a[1].data(), a[1].size(), llmcpu_token_bos(model) >= 0, prompt.data(), n);
-			}
-			else
-			{
-				// Space- or comma-separated token ids.
-				std::string ids = a[1];
-				std::replace(ids.begin(), ids.end(), ',', ' ');
-				size_t p = 0;
-				bool ok = true;
-				while (ok && (p = ids.find_first_not_of(" \t", p)) != std::string::npos)
-				{
-					const size_t e = ids.find_first_of(" \t", p);
-					llmcpu_token t;
-					ok = parse_token(ids.substr(p, e == std::string::npos ? std::string::npos : e - p), model, t);
-					if (ok) prompt.push_back(t);
-					p = e;
-				}
-				if (!ok) break;
-			}
-			if (prompt.empty()) prompt.push_back(token);
-			rc = generate(model, prompt, n_predict, n_ctx);
+	{
+		if ((a.size() > 2 && !parse_count(a[2], "token count", n_predict)) ||
+		    (a.size() > 3 && !parse_count(a[3], "context size", n_ctx)))
 			break;
-		}
-	case app_mode::perplexity:
+		std::vector<llmcpu_token> prompt;
+		if (o.mode == app_mode::prompt)
 		{
-			int n_tokens = 512;
-			if (a.size() > 2 && !parse_count(a[2], "token count", n_tokens)) break;
-			rc = perplexity(model, a[1], n_tokens);
-			break;
+			const int32_t n = llmcpu_tokenize(model, a[1].data(), a[1].size(), llmcpu_token_bos(model) >= 0, nullptr,
+			                                  0);
+			prompt.resize(static_cast<size_t>(n > 0 ? n : 0));
+			llmcpu_tokenize(model, a[1].data(), a[1].size(), llmcpu_token_bos(model) >= 0, prompt.data(), n);
 		}
-	default:
+		else
+		{
+			// Space- or comma-separated token ids.
+			std::string ids = a[1];
+			std::replace(ids.begin(), ids.end(), ',', ' ');
+			size_t p = 0;
+			bool ok = true;
+			while (ok && (p = ids.find_first_not_of(" \t", p)) != std::string::npos)
+			{
+				const size_t e = ids.find_first_of(" \t", p);
+				llmcpu_token t;
+				ok = parse_token(ids.substr(p, e == std::string::npos ? std::string::npos : e - p), model, t);
+				if (ok) prompt.push_back(t);
+				p = e;
+			}
+			if (!ok) break;
+		}
+		if (prompt.empty()) prompt.push_back(token);
+		rc = generate(model, prompt, n_predict, n_ctx);
 		break;
+	}
+	case app_mode::perplexity:
+	{
+		int n_tokens = 512;
+		if (a.size() > 2 && !parse_count(a[2], "token count", n_tokens)) break;
+		rc = perplexity(model, a[1], n_tokens);
+		break;
+	}
+	default: break;
 	}
 	llmcpu_model_free(model);
 	return rc;

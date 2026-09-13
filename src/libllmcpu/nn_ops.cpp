@@ -57,11 +57,11 @@ static inline float hmax_ymm(const __m256 v)
 static inline __m256 llmcpu_exp_ps(__m256 x)
 {
 	const __m256 v_lo = _mm256_set1_ps(-87.336544f); // ~ln(FLT_MIN)
-	const __m256 v_hi = _mm256_set1_ps(88.722839f); // ~ln(FLT_MAX)
+	const __m256 v_hi = _mm256_set1_ps(88.722839f);  // ~ln(FLT_MAX)
 	x = _mm256_min_ps(_mm256_max_ps(x, v_lo), v_hi);
 
 	const __m256 LOG2EF = _mm256_set1_ps(1.44269504088896341f);
-	const __m256 C1 = _mm256_set1_ps(0.693359375f); // ln(2) hi
+	const __m256 C1 = _mm256_set1_ps(0.693359375f);    // ln(2) hi
 	const __m256 C2 = _mm256_set1_ps(-2.12194440e-4f); // ln(2) lo
 	const __m256 ONE = _mm256_set1_ps(1.0f);
 
@@ -91,8 +91,7 @@ static inline __m256 llmcpu_exp_ps(__m256 x)
 	y = _mm256_add_ps(y, ONE);
 
 	// ldexp: result *= 2^fx
-	const __m256i emm = _mm256_slli_epi32(
-		_mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(0x7f)), 23);
+	const __m256i emm = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(0x7f)), 23);
 	return _mm256_mul_ps(y, _mm256_castsi256_ps(emm));
 }
 
@@ -131,14 +130,11 @@ void llmcpu_gelu_f32(float* y, const float* x, const size_t n)
 		const __m256 u6 = _mm256_mul_ps(u4, u2);
 
 		// num = u*(135135 + 17325*u^2 + 378*u^4 + u^6)
-		__m256 num = _mm256_add_ps(u6,
-		                           _mm256_fmadd_ps(v_378, u4,
-		                                           _mm256_fmadd_ps(v_17325, u2, v_135135)));
+		__m256 num = _mm256_add_ps(u6, _mm256_fmadd_ps(v_378, u4, _mm256_fmadd_ps(v_17325, u2, v_135135)));
 		num = _mm256_mul_ps(u, num);
 		// den = 135135 + 62370*u^2 + 3150*u^4 + 28*u^6
 		const __m256 den = _mm256_fmadd_ps(v_28, u6,
-		                                   _mm256_fmadd_ps(v_3150, u4,
-		                                                   _mm256_fmadd_ps(v_62370, u2, v_135135)));
+		                                   _mm256_fmadd_ps(v_3150, u4, _mm256_fmadd_ps(v_62370, u2, v_135135)));
 		const __m256 t_pade = _mm256_div_ps(num, den);
 
 		const __m256 u_abs = _mm256_andnot_ps(v_sign_mask, u);
@@ -146,8 +142,7 @@ void llmcpu_gelu_f32(float* y, const float* x, const size_t n)
 		const __m256 sign_u = _mm256_or_ps(_mm256_and_ps(u, v_sign_mask), v_one);
 
 		const __m256 t = _mm256_blendv_ps(t_pade, sign_u, sat);
-		const __m256 r = _mm256_mul_ps(_mm256_mul_ps(v_half, v),
-		                               _mm256_add_ps(v_one, t));
+		const __m256 r = _mm256_mul_ps(_mm256_mul_ps(v_half, v), _mm256_add_ps(v_one, t));
 		_mm256_storeu_ps(y + i, r);
 	}
 
@@ -195,9 +190,7 @@ static inline float fp16_to_fp32_scalar(const uint16_t h)
 				++shifts;
 			}
 			mm &= 0x3FFu;
-			bits = (s << 31)
-				| (static_cast<uint32_t>(127 - 14 - shifts) << 23)
-				| (mm << 13);
+			bits = (s << 31) | (static_cast<uint32_t>(127 - 14 - shifts) << 23) | (mm << 13);
 		}
 	}
 	else if (e == 31)
@@ -327,7 +320,10 @@ void llmcpu_softmax_f32_inplace(float* p, const size_t n)
 
 namespace
 {
-	inline __m256 load8_kv(const float* p) { return _mm256_loadu_ps(p); }
+	inline __m256 load8_kv(const float* p)
+	{
+		return _mm256_loadu_ps(p);
+	}
 
 	inline __m256 load8_kv(const uint16_t* p)
 	{
@@ -335,7 +331,10 @@ namespace
 		return _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(h), 16));
 	}
 
-	inline float kv_scalar(const float* p) { return *p; }
+	inline float kv_scalar(const float* p)
+	{
+		return *p;
+	}
 
 	inline float kv_scalar(const uint16_t* p)
 	{
@@ -357,8 +356,7 @@ namespace
 		for (size_t i = 0; i < hd8; i += 8)
 		{
 			const __m256 kv = load8_kv(k + i);
-			for (size_t g = 0; g < NH; ++g)
-				acc[g] = _mm256_fmadd_ps(_mm256_loadu_ps(q + g * q_stride + i), kv, acc[g]);
+			for (size_t g = 0; g < NH; ++g) acc[g] = _mm256_fmadd_ps(_mm256_loadu_ps(q + g * q_stride + i), kv, acc[g]);
 		}
 		for (size_t g = 0; g < NH; ++g)
 		{
@@ -370,8 +368,8 @@ namespace
 
 	template <typename T>
 	void attn_block_t(const float* q, const size_t q_stride, const T* K, const T* V, const size_t kv_stride,
-	                  const size_t n_keys, const size_t hd, const size_t n_heads, const float scale,
-	                  float* scores, float* part)
+	                  const size_t n_keys, const size_t hd, const size_t n_heads, const float scale, float* scores,
+	                  float* part)
 	{
 		const size_t pw = LLMCPU_ATTN_PART(hd);
 		const size_t hd8 = hd & ~size_t{7};
@@ -451,8 +449,8 @@ void llmcpu_attn_block(const float* q, const size_t q_stride, const void* K, con
 {
 	if (n_keys == 0 || n_heads == 0) return;
 	if (kv_bf16)
-		attn_block_t(q, q_stride, static_cast<const uint16_t*>(K), static_cast<const uint16_t*>(V), kv_stride,
-		             n_keys, head_dim, n_heads, scale, scores, part);
+		attn_block_t(q, q_stride, static_cast<const uint16_t*>(K), static_cast<const uint16_t*>(V), kv_stride, n_keys,
+		             head_dim, n_heads, scale, scores, part);
 	else
 		attn_block_t(q, q_stride, static_cast<const float*>(K), static_cast<const float*>(V), kv_stride, n_keys,
 		             head_dim, n_heads, scale, scores, part);
@@ -473,8 +471,8 @@ void llmcpu_attn_merge(float* acc, const float* part, const size_t head_dim, con
 		const __m256 vcb = _mm256_set1_ps(cb);
 		size_t i = 0;
 		for (; i < hd8; i += 8)
-			_mm256_storeu_ps(a + i, _mm256_fmadd_ps(_mm256_loadu_ps(b + i), vcb,
-			                                        _mm256_mul_ps(_mm256_loadu_ps(a + i), vca)));
+			_mm256_storeu_ps(a + i,
+			                 _mm256_fmadd_ps(_mm256_loadu_ps(b + i), vcb, _mm256_mul_ps(_mm256_loadu_ps(a + i), vca)));
 		for (; i < head_dim; ++i) a[i] = a[i] * ca + b[i] * cb;
 		a[head_dim] = m;
 		a[head_dim + 1] = a[head_dim + 1] * ca + b[head_dim + 1] * cb;
@@ -587,8 +585,7 @@ void llmcpu_rmsnorm_f32(float* y, const float* x, const size_t n, const float ep
 	for (; i < n; ++i) y[i] = x[i] * scale;
 }
 
-void llmcpu_rmsnorm_gamma_multi_f32(float* y, const float* x,
-                                    const size_t n_groups, const size_t dim,
+void llmcpu_rmsnorm_gamma_multi_f32(float* y, const float* x, const size_t n_groups, const size_t dim,
                                     const float* gamma, const float eps)
 {
 	if (n_groups == 0 || dim == 0) return;
@@ -614,8 +611,7 @@ void llmcpu_rmsnorm_gamma_multi_f32(float* y, const float* x,
 			}
 			for (; i < dim; ++i) sum2 += static_cast<double>(xg[i]) * xg[i];
 		}
-		const float scale = static_cast<float>(
-			1.0 / std::sqrt(sum2 * inv_dim + eps));
+		const float scale = static_cast<float>(1.0 / std::sqrt(sum2 * inv_dim + eps));
 
 		// Pass 2 fused with gamma multiply: y[i] = x[i] * scale * gamma[i].
 		const __m256 vscale = _mm256_set1_ps(scale);
@@ -640,19 +636,14 @@ float llmcpu_dot_f32_simd(const float* a, const float* b, const size_t n)
 	__m256 s3 = _mm256_setzero_ps();
 	for (; i + 32 <= n; i += 32)
 	{
-		s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 0),
-		                     _mm256_loadu_ps(b + i + 0), s0);
-		s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8),
-		                     _mm256_loadu_ps(b + i + 8), s1);
-		s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16),
-		                     _mm256_loadu_ps(b + i + 16), s2);
-		s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24),
-		                     _mm256_loadu_ps(b + i + 24), s3);
+		s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 0), _mm256_loadu_ps(b + i + 0), s0);
+		s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+		s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16), s2);
+		s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24), s3);
 	}
 	for (; i + 8 <= n; i += 8)
 	{
-		s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i),
-		                     _mm256_loadu_ps(b + i), s0);
+		s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
 	}
 	s0 = _mm256_add_ps(s0, s1);
 	s2 = _mm256_add_ps(s2, s3);
@@ -722,21 +713,17 @@ void llmcpu_gelu_mul_f32(float* y, const float* gate, const float* up, const siz
 		const __m256 u4 = _mm256_mul_ps(u2, u2);
 		const __m256 u6 = _mm256_mul_ps(u4, u2);
 
-		__m256 num = _mm256_add_ps(u6,
-		                           _mm256_fmadd_ps(v_378, u4,
-		                                           _mm256_fmadd_ps(v_17325, u2, v_135135)));
+		__m256 num = _mm256_add_ps(u6, _mm256_fmadd_ps(v_378, u4, _mm256_fmadd_ps(v_17325, u2, v_135135)));
 		num = _mm256_mul_ps(u, num);
 		const __m256 den = _mm256_fmadd_ps(v_28, u6,
-		                                   _mm256_fmadd_ps(v_3150, u4,
-		                                                   _mm256_fmadd_ps(v_62370, u2, v_135135)));
+		                                   _mm256_fmadd_ps(v_3150, u4, _mm256_fmadd_ps(v_62370, u2, v_135135)));
 		const __m256 t_pade = _mm256_div_ps(num, den);
 
 		const __m256 u_abs = _mm256_andnot_ps(v_sign_mask, u);
 		const __m256 sat = _mm256_cmp_ps(u_abs, v_5, _CMP_GE_OQ);
 		const __m256 sign_u = _mm256_or_ps(_mm256_and_ps(u, v_sign_mask), v_one);
 		const __m256 t = _mm256_blendv_ps(t_pade, sign_u, sat);
-		__m256 r = _mm256_mul_ps(_mm256_mul_ps(v_half, v),
-		                         _mm256_add_ps(v_one, t));
+		__m256 r = _mm256_mul_ps(_mm256_mul_ps(v_half, v), _mm256_add_ps(v_one, t));
 		r = _mm256_mul_ps(r, u_hi);
 		_mm256_storeu_ps(y + i, r);
 	}
@@ -824,8 +811,7 @@ namespace
 			// Snapshot per-worker baselines, advance the ticket, wake any
 			// parked workers, run the caller's share, then spin-wait.
 			unsigned baselines[MAX_THREADS];
-			for (int i = 0; i < nw; ++i)
-				baselines[i] = workers_[i]->done.load(std::memory_order_acquire);
+			for (int i = 0; i < nw; ++i) baselines[i] = workers_[i]->done.load(std::memory_order_acquire);
 			ticket_.fetch_add(1, std::memory_order_seq_cst);
 			// Pairs with the sleeper's increment-then-recheck: either we see
 			// it parked and notify under the lock, or it sees the new ticket.
@@ -837,8 +823,7 @@ namespace
 			fn(0, nw + 1, user);
 			for (int i = 0; i < nw; ++i)
 			{
-				while (workers_[i]->done.load(std::memory_order_acquire) == baselines[i])
-					_mm_pause();
+				while (workers_[i]->done.load(std::memory_order_acquire) == baselines[i]) _mm_pause();
 			}
 		}
 
@@ -929,8 +914,7 @@ namespace
 						_mm_pause();
 						continue;
 					}
-					if (std::chrono::steady_clock::now() - spin_start < SPIN_BEFORE_PARK)
-						continue;
+					if (std::chrono::steady_clock::now() - spin_start < SPIN_BEFORE_PARK) continue;
 					std::unique_lock<std::mutex> sl(sleep_mu_);
 					sleepers_.fetch_add(1, std::memory_order_seq_cst);
 					sleep_cv_.wait(sl, [&] { return ticket_.load(std::memory_order_seq_cst) != last; });
@@ -997,8 +981,7 @@ namespace
 	}
 }
 
-void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y,
-                            const uint32_t rows, const uint32_t cols)
+void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y, const uint32_t rows, const uint32_t cols)
 {
 	if (rows == 0 || cols == 0) return;
 
@@ -1014,10 +997,7 @@ void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y,
 		if (pool.n_threads() > 1 && (rows & 3u) == 0 && rows >= 256 && cols >= 256)
 		{
 			const auto fn4 = global_cache().get_gemv_bf16w_f32x(4, cols);
-			bf16_gemv_ctx ctx{
-				static_cast<const uint8_t*>(W), x, y, cols,
-				rows / 4, fn4
-			};
+			bf16_gemv_ctx ctx{static_cast<const uint8_t*>(W), x, y, cols, rows / 4, fn4};
 			pool.dispatch(&bf16_gemv_worker, &ctx);
 			return;
 		}
@@ -1052,8 +1032,7 @@ void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y,
 // Saves ~1 MB of writes per token (vocab=262144) plus the softcap pass
 // (softcap is monotonic and doesn't change argmax).
 
-int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x,
-                                  const uint32_t rows, const uint32_t cols)
+int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x, const uint32_t rows, const uint32_t cols)
 {
 	if (rows == 0 || cols == 0) return -1;
 
@@ -1092,9 +1071,7 @@ int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x,
 				uint32_t total_quads;
 				llmcpu_gemv_bf16w_f32x_fn fn4;
 				local* locals;
-			} c{
-				Wb, x, row_stride, rows / 4, fn4, locals
-			};
+			} c{Wb, x, row_stride, rows / 4, fn4, locals};
 
 			pool.dispatch([](const int tid, const int nth, const void* u)
 			{
@@ -1205,8 +1182,8 @@ int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x,
 // layout (qs first, scales second) so the JIT kernel can use cheap
 // scaled-q + FMA without an interleaved per-block fp16 unpack.
 
-void llmcpu_quantize_bf16_to_q8_0(const uint16_t* W_bf16, int8_t* qs, uint16_t* scales,
-                                  const size_t rows, const size_t cols)
+void llmcpu_quantize_bf16_to_q8_0(const uint16_t* W_bf16, int8_t* qs, uint16_t* scales, const size_t rows,
+                                  const size_t cols)
 {
 	LLMCPU_ASSERT(W_bf16 && qs && scales);
 	LLMCPU_ASSERT(cols > 0 && (cols % 32) == 0);
@@ -1220,8 +1197,7 @@ void llmcpu_quantize_bf16_to_q8_0(const uint16_t* W_bf16, int8_t* qs, uint16_t* 
 	}
 }
 
-void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs, uint16_t* scales,
-                                 const size_t n)
+void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs, uint16_t* scales, const size_t n)
 {
 	LLMCPU_ASSERT(src && qs && scales);
 	LLMCPU_ASSERT(n > 0 && (n % 32) == 0);
@@ -1249,8 +1225,7 @@ void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs, uint16_t* scales,
 	}
 }
 
-void llmcpu_quantize_f32_to_q4_s(const float* src, uint8_t* qs,
-                                 uint16_t* scales, uint16_t* biases, const size_t n)
+void llmcpu_quantize_f32_to_q4_s(const float* src, uint8_t* qs, uint16_t* scales, uint16_t* biases, const size_t n)
 {
 	LLMCPU_ASSERT(src && qs && scales && biases);
 	LLMCPU_ASSERT(n > 0 && (n % 32) == 0);
@@ -1349,9 +1324,8 @@ namespace
 	}
 }
 
-void llmcpu_gemv_q8_0_f32x(const int8_t* qs, const uint16_t* scales,
-                           const float* x, float* y,
-                           const uint32_t rows, const uint32_t cols)
+void llmcpu_gemv_q8_0_f32x(const int8_t* qs, const uint16_t* scales, const float* x, float* y, const uint32_t rows,
+                           const uint32_t cols)
 {
 	if (rows == 0 || cols == 0) return;
 	LLMCPU_ASSERT((cols % 32) == 0);
@@ -1419,10 +1393,8 @@ namespace
 	}
 }
 
-void llmcpu_gemv_q4_s_f32x(const uint8_t* qs, const uint16_t* scales,
-                           const uint16_t* biases, const float* x,
-                           const float* xsum, float* y,
-                           const uint32_t rows, const uint32_t cols)
+void llmcpu_gemv_q4_s_f32x(const uint8_t* qs, const uint16_t* scales, const uint16_t* biases, const float* x,
+                           const float* xsum, float* y, const uint32_t rows, const uint32_t cols)
 {
 	if (rows == 0 || cols == 0) return;
 	LLMCPU_ASSERT((cols % 32) == 0);
@@ -1457,8 +1429,8 @@ namespace
 {
 	struct batch_ctx
 	{
-		const void* w; // BF16 W / Q8_0 qs / Q4 qs
-		const void* scales; // f32 (Q8_0) or bf16 (Q4)
+		const void* w;          // BF16 W / Q8_0 qs / Q4 qs
+		const void* scales;     // f32 (Q8_0) or bf16 (Q4)
 		const uint16_t* biases; // Q4 only
 		const float* X;
 		const float* XSUM; // Q4 only
@@ -1484,8 +1456,7 @@ namespace
 		const auto* W = static_cast<const uint8_t*>(c->w) + q0 * group_stride;
 		for (uint32_t q = q0; q < q1; ++q)
 		{
-			for (uint32_t n = 0; n < c->n_batch; ++n)
-				fn4(W, c->X + n * c->x_stride, c->Y + n * c->y_stride + q * 4);
+			for (uint32_t n = 0; n < c->n_batch; ++n) fn4(W, c->X + n * c->x_stride, c->Y + n * c->y_stride + q * 4);
 			W += group_stride;
 		}
 	}
@@ -1512,8 +1483,7 @@ namespace
 				                c->Y + (n + 2) * c->y_stride + r};
 				fn3(qs, xs, ys, sc);
 			}
-			for (; n < c->n_batch; ++n)
-				fn1(qs, c->X + n * c->x_stride, c->Y + n * c->y_stride + r, sc);
+			for (; n < c->n_batch; ++n) fn1(qs, c->X + n * c->x_stride, c->Y + n * c->y_stride + r, sc);
 			qs += c->cols;
 			sc += nblocks;
 		}
@@ -1559,8 +1529,7 @@ namespace
 
 	// Shared dispatch: run `fn` over the row axis, threaded when the shape
 	// is big enough to pay for it.
-	void run_batch(batch_ctx& ctx, const llmcpu_gemv_pool::task_fn_t fn,
-	               const uint32_t work_rows)
+	void run_batch(batch_ctx& ctx, const llmcpu_gemv_pool::task_fn_t fn, const uint32_t work_rows)
 	{
 		auto& pool = llmcpu_gemv_pool::global();
 		ctx.rows = work_rows;
@@ -1607,10 +1576,8 @@ void llmcpu_parallel_for(const uint32_t n, const llmcpu_range_fn fn, void* user)
 	}, &ctx);
 }
 
-void llmcpu_gemv_bf16w_f32x_batch(const void* W, const float* X, const size_t x_stride,
-                                  float* Y, const size_t y_stride,
-                                  const uint32_t rows, const uint32_t cols,
-                                  const uint32_t n_batch)
+void llmcpu_gemv_bf16w_f32x_batch(const void* W, const float* X, const size_t x_stride, float* Y, const size_t y_stride,
+                                  const uint32_t rows, const uint32_t cols, const uint32_t n_batch)
 {
 	if (rows == 0 || cols == 0 || n_batch == 0) return;
 	if (n_batch == 1)
@@ -1639,10 +1606,8 @@ void llmcpu_gemv_bf16w_f32x_batch(const void* W, const float* X, const size_t x_
 	run_batch(ctx, &bf16_batch_worker, rows / 4);
 }
 
-void llmcpu_gemv_q8_0_f32x_batch(const int8_t* qs, const uint16_t* scales,
-                                 const float* X, const size_t x_stride,
-                                 float* Y, const size_t y_stride,
-                                 const uint32_t rows, const uint32_t cols,
+void llmcpu_gemv_q8_0_f32x_batch(const int8_t* qs, const uint16_t* scales, const float* X, const size_t x_stride,
+                                 float* Y, const size_t y_stride, const uint32_t rows, const uint32_t cols,
                                  const uint32_t n_batch)
 {
 	if (rows == 0 || cols == 0 || n_batch == 0) return;
@@ -1667,12 +1632,9 @@ void llmcpu_gemv_q8_0_f32x_batch(const int8_t* qs, const uint16_t* scales,
 	run_batch(ctx, &q8_batch_worker, rows);
 }
 
-void llmcpu_gemv_q4_s_f32x_batch(const uint8_t* qs, const uint16_t* scales,
-                                 const uint16_t* biases,
-                                 const float* X, const size_t x_stride,
-                                 const float* XSUM, const size_t xsum_stride,
-                                 float* Y, const size_t y_stride,
-                                 const uint32_t rows, const uint32_t cols,
+void llmcpu_gemv_q4_s_f32x_batch(const uint8_t* qs, const uint16_t* scales, const uint16_t* biases, const float* X,
+                                 const size_t x_stride, const float* XSUM, const size_t xsum_stride, float* Y,
+                                 const size_t y_stride, const uint32_t rows, const uint32_t cols,
                                  const uint32_t n_batch)
 {
 	if (rows == 0 || cols == 0 || n_batch == 0) return;
@@ -1827,9 +1789,8 @@ void llmcpu_delta_rule_f32(float* S, const float* q, const float* k, const float
 
 // ---- RoPE ----------------------------------------------------------------
 
-void llmcpu_rope_f32(float* x, const uint32_t n_heads, const uint32_t head_dim,
-                     const uint32_t n_rot, const float pos, const float freq_base,
-                     const llmcpu_rope_mode mode, const float* freq_factors)
+void llmcpu_rope_f32(float* x, const uint32_t n_heads, const uint32_t head_dim, const uint32_t n_rot, const float pos,
+                     const float freq_base, const llmcpu_rope_mode mode, const float* freq_factors)
 {
 	if (n_rot == 0) return;
 	LLMCPU_ASSERT((n_rot & 1u) == 0 && "llmcpu_rope_f32: n_rot must be even");
@@ -1877,17 +1838,14 @@ void llmcpu_rope_f32(float* x, const uint32_t n_heads, const uint32_t head_dim,
 void llmcpu_softcap_f32(float* y, const float* x, const size_t n, const float cap)
 {
 	const float inv = 1.0f / cap;
-	for (size_t i = 0; i < n; ++i)
-		y[i] = std::tanh(x[i] * inv) * cap;
+	for (size_t i = 0; i < n; ++i) y[i] = std::tanh(x[i] * inv) * cap;
 }
 
 // ---- BF16 embedding-row lookup with optional scale ---------------------
 
-void llmcpu_embed_row_bf16(float* y, const void* table, const int token_id,
-                           const size_t n_embd, const float scale)
+void llmcpu_embed_row_bf16(float* y, const void* table, const int token_id, const size_t n_embd, const float scale)
 {
-	const auto* row = static_cast<const uint16_t*>(table)
-		+ static_cast<size_t>(token_id) * n_embd;
+	const auto* row = static_cast<const uint16_t*>(table) + static_cast<size_t>(token_id) * n_embd;
 	// Inflate BF16 -> F32 then multiply by `scale`. Two-pass keeps the
 	// SIMD code in llmcpu_bf16_to_f32_row simple.
 	llmcpu_bf16_to_f32_row(row, y, n_embd);
@@ -1895,14 +1853,13 @@ void llmcpu_embed_row_bf16(float* y, const void* table, const int token_id,
 	{
 		const __m256 vs = _mm256_set1_ps(scale);
 		size_t i = 0;
-		for (; i + 8 <= n_embd; i += 8)
-			_mm256_storeu_ps(y + i, _mm256_mul_ps(_mm256_loadu_ps(y + i), vs));
+		for (; i + 8 <= n_embd; i += 8) _mm256_storeu_ps(y + i, _mm256_mul_ps(_mm256_loadu_ps(y + i), vs));
 		for (; i < n_embd; ++i) y[i] *= scale;
 	}
 }
 
-void llmcpu_embed_row_q8_0(float* y, const int8_t* qs, const uint16_t* scales,
-                           const int token_id, const size_t n_embd, const float scale)
+void llmcpu_embed_row_q8_0(float* y, const int8_t* qs, const uint16_t* scales, const int token_id, const size_t n_embd,
+                           const float scale)
 {
 	LLMCPU_ASSERT((n_embd % 32) == 0);
 	const size_t nblocks = n_embd / 32;
@@ -1922,9 +1879,8 @@ void llmcpu_embed_row_q8_0(float* y, const int8_t* qs, const uint16_t* scales,
 	}
 }
 
-void llmcpu_embed_row_q4_s(float* y, const uint8_t* qs, const uint16_t* scales,
-                           const uint16_t* biases, const int token_id,
-                           const size_t n_embd, const float scale)
+void llmcpu_embed_row_q4_s(float* y, const uint8_t* qs, const uint16_t* scales, const uint16_t* biases,
+                           const int token_id, const size_t n_embd, const float scale)
 {
 	LLMCPU_ASSERT((n_embd % 32) == 0);
 	const size_t nblocks = n_embd / 32;
@@ -1957,10 +1913,10 @@ namespace
 {
 	struct block_q4_K
 	{
-		uint16_t d; // fp16, super-block scale-of-scales
-		uint16_t dmin; // fp16, super-block scale-of-mins
+		uint16_t d;         // fp16, super-block scale-of-scales
+		uint16_t dmin;      // fp16, super-block scale-of-mins
 		uint8_t scales[12]; // 8 sub-blocks * (6-bit scale + 6-bit min), packed
-		uint8_t qs[128]; // 256 4-bit quants (low/high nibble)
+		uint8_t qs[128];    // 256 4-bit quants (low/high nibble)
 	};
 	static_assert(sizeof(block_q4_K) == 144, "Q4_K block layout mismatch");
 
@@ -1969,25 +1925,24 @@ namespace
 		uint16_t d;
 		uint16_t dmin;
 		uint8_t scales[12];
-		uint8_t qh[32]; // 256 1-bit "high" quants (1 bit per element)
+		uint8_t qh[32];  // 256 1-bit "high" quants (1 bit per element)
 		uint8_t qs[128]; // 256 4-bit "low" quants
 	};
 	static_assert(sizeof(block_q5_K) == 176, "Q5_K block layout mismatch");
 
 	struct block_q6_K
 	{
-		uint8_t ql[128]; // 256 4-bit "low" quants
-		uint8_t qh[64]; // 256 2-bit "high" quants
+		uint8_t ql[128];   // 256 4-bit "low" quants
+		uint8_t qh[64];    // 256 2-bit "high" quants
 		int8_t scales[16]; // 16 sub-block scales (i8)
-		uint16_t d; // fp16 super-block scale
+		uint16_t d;        // fp16 super-block scale
 	};
 	static_assert(sizeof(block_q6_K) == 210, "Q6_K block layout mismatch");
 
 	// 6-bit scale/min unpacker shared by Q4_K and Q5_K.
 	// `j` selects sub-block 0..7; the 12 scale bytes encode one 6-bit
 	// scale + 6-bit min per sub-block via the canonical ggml packing.
-	inline void get_scale_min_k4(const int j, const uint8_t* q,
-	                             uint8_t& d, uint8_t& m)
+	inline void get_scale_min_k4(const int j, const uint8_t* q, uint8_t& d, uint8_t& m)
 	{
 		if (j < 4)
 		{
@@ -2002,8 +1957,7 @@ namespace
 	}
 } // namespace
 
-void llmcpu_dequantize_q8_0_to_f32(const void* blocks, float* dst,
-                                   const size_t n_elements)
+void llmcpu_dequantize_q8_0_to_f32(const void* blocks, float* dst, const size_t n_elements)
 {
 	LLMCPU_ASSERT(blocks && dst);
 	LLMCPU_ASSERT(n_elements > 0 && (n_elements % 32) == 0);
@@ -2083,8 +2037,7 @@ void llmcpu_dequantize_q5_1_to_f32(const void* blocks, float* dst, const size_t 
 	dequantize_legacy<true, true>(blocks, dst, n_elements);
 }
 
-void llmcpu_dequantize_q4_k_to_f32(const void* blocks, float* dst,
-                                   const size_t n_elements)
+void llmcpu_dequantize_q4_k_to_f32(const void* blocks, float* dst, const size_t n_elements)
 {
 	LLMCPU_ASSERT(blocks && dst);
 	LLMCPU_ASSERT(n_elements > 0 && (n_elements % 256) == 0);
@@ -2121,8 +2074,7 @@ void llmcpu_dequantize_q4_k_to_f32(const void* blocks, float* dst,
 	}
 }
 
-void llmcpu_dequantize_q5_k_to_f32(const void* blocks, float* dst,
-                                   const size_t n_elements)
+void llmcpu_dequantize_q5_k_to_f32(const void* blocks, float* dst, const size_t n_elements)
 {
 	LLMCPU_ASSERT(blocks && dst);
 	LLMCPU_ASSERT(n_elements > 0 && (n_elements % 256) == 0);
@@ -2150,10 +2102,8 @@ void llmcpu_dequantize_q5_k_to_f32(const void* blocks, float* dst,
 			const float d2 = d * sc;
 			const float m2 = dmin * mn;
 
-			for (int l = 0; l < 32; ++l)
-				*y++ = d1 * ((ql[l] & 0x0F) + ((qh[l] & u1) ? 16 : 0)) - m1;
-			for (int l = 0; l < 32; ++l)
-				*y++ = d2 * ((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
+			for (int l = 0; l < 32; ++l) *y++ = d1 * ((ql[l] & 0x0F) + ((qh[l] & u1) ? 16 : 0)) - m1;
+			for (int l = 0; l < 32; ++l) *y++ = d2 * ((ql[l] >> 4) + ((qh[l] & u2) ? 16 : 0)) - m2;
 			ql += 32;
 			is += 2;
 			u1 <<= 2;
@@ -2162,8 +2112,7 @@ void llmcpu_dequantize_q5_k_to_f32(const void* blocks, float* dst,
 	}
 }
 
-void llmcpu_dequantize_q6_k_to_f32(const void* blocks, float* dst,
-                                   const size_t n_elements)
+void llmcpu_dequantize_q6_k_to_f32(const void* blocks, float* dst, const size_t n_elements)
 {
 	LLMCPU_ASSERT(blocks && dst);
 	LLMCPU_ASSERT(n_elements > 0 && (n_elements % 256) == 0);
@@ -2185,14 +2134,10 @@ void llmcpu_dequantize_q6_k_to_f32(const void* blocks, float* dst,
 			for (int l = 0; l < 32; ++l)
 			{
 				const int is = l / 16;
-				const int q1 = static_cast<int8_t>(
-					(ql[l + 0] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) - 32;
-				const int q2 = static_cast<int8_t>(
-					(ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) - 32;
-				const int q3 = static_cast<int8_t>(
-					(ql[l + 0] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
-				const int q4 = static_cast<int8_t>(
-					(ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+				const int q1 = static_cast<int8_t>((ql[l + 0] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) - 32;
+				const int q2 = static_cast<int8_t>((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) - 32;
+				const int q3 = static_cast<int8_t>((ql[l + 0] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+				const int q4 = static_cast<int8_t>((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
 				y[l + 0] = d * sc[is + 0] * q1;
 				y[l + 32] = d * sc[is + 2] * q2;
 				y[l + 64] = d * sc[is + 4] * q3;
@@ -2206,38 +2151,27 @@ void llmcpu_dequantize_q6_k_to_f32(const void* blocks, float* dst,
 	}
 }
 
-bool llmcpu_dequantize_to_f32(const uint32_t ggml_type, const void* blocks,
-                              float* dst, const size_t n_elements)
+bool llmcpu_dequantize_to_f32(const uint32_t ggml_type, const void* blocks, float* dst, const size_t n_elements)
 {
 	switch (ggml_type)
 	{
-		case 0: std::memcpy(dst, blocks, n_elements * sizeof(float));
-			return true;
-		case 1:
-			{
-				const auto* h = static_cast<const uint16_t*>(blocks);
-				for (size_t i = 0; i < n_elements; ++i) dst[i] = fp16_to_fp32_scalar(h[i]);
-				return true;
-			}
-		case 30: llmcpu_bf16_to_f32_row(static_cast<const llmcpu_bf16_t*>(blocks), dst, n_elements);
-			return true;
-		case 8: llmcpu_dequantize_q8_0_to_f32(blocks, dst, n_elements);
-			return true;
-		case 2: llmcpu_dequantize_q4_0_to_f32(blocks, dst, n_elements);
-			return true;
-		case 3: llmcpu_dequantize_q4_1_to_f32(blocks, dst, n_elements);
-			return true;
-		case 6: llmcpu_dequantize_q5_0_to_f32(blocks, dst, n_elements);
-			return true;
-		case 7: llmcpu_dequantize_q5_1_to_f32(blocks, dst, n_elements);
-			return true;
-		case 12: llmcpu_dequantize_q4_k_to_f32(blocks, dst, n_elements);
-			return true;
-		case 13: llmcpu_dequantize_q5_k_to_f32(blocks, dst, n_elements);
-			return true;
-		case 14: llmcpu_dequantize_q6_k_to_f32(blocks, dst, n_elements);
-			return true;
-		default: return false;
+	case 0: std::memcpy(dst, blocks, n_elements * sizeof(float)); return true;
+	case 1:
+	{
+		const auto* h = static_cast<const uint16_t*>(blocks);
+		for (size_t i = 0; i < n_elements; ++i) dst[i] = fp16_to_fp32_scalar(h[i]);
+		return true;
+	}
+	case 30: llmcpu_bf16_to_f32_row(static_cast<const llmcpu_bf16_t*>(blocks), dst, n_elements); return true;
+	case 8: llmcpu_dequantize_q8_0_to_f32(blocks, dst, n_elements); return true;
+	case 2: llmcpu_dequantize_q4_0_to_f32(blocks, dst, n_elements); return true;
+	case 3: llmcpu_dequantize_q4_1_to_f32(blocks, dst, n_elements); return true;
+	case 6: llmcpu_dequantize_q5_0_to_f32(blocks, dst, n_elements); return true;
+	case 7: llmcpu_dequantize_q5_1_to_f32(blocks, dst, n_elements); return true;
+	case 12: llmcpu_dequantize_q4_k_to_f32(blocks, dst, n_elements); return true;
+	case 13: llmcpu_dequantize_q5_k_to_f32(blocks, dst, n_elements); return true;
+	case 14: llmcpu_dequantize_q6_k_to_f32(blocks, dst, n_elements); return true;
+	default: return false;
 	}
 }
 
@@ -2245,14 +2179,14 @@ uint32_t llmcpu_quant_block_elems(const uint32_t ggml_type)
 {
 	switch (ggml_type)
 	{
-		case 2: // Q4_0
-		case 3: // Q4_1
-		case 6: // Q5_0
-		case 7: // Q5_1
-		case 8: return 32; // Q8_0
-		case 12: // Q4_K
-		case 13: // Q5_K
-		case 14: return 256; // Q6_K
-		default: return 0;
+	case 2:              // Q4_0
+	case 3:              // Q4_1
+	case 6:              // Q5_0
+	case 7:              // Q5_1
+	case 8: return 32;   // Q8_0
+	case 12:             // Q4_K
+	case 13:             // Q5_K
+	case 14: return 256; // Q6_K
+	default: return 0;
 	}
 }

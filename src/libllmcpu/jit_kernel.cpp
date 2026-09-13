@@ -88,16 +88,14 @@ llmcpu_gemv_f32_fn jit_kernel_cache::get_gemv_f32(const uint32_t rows, const uin
 	assert(cols > 0 && (cols % 8) == 0);
 	const uint64_t key = pack(rows, cols);
 	return reinterpret_cast<llmcpu_gemv_f32_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_, key,
-		                [&](jit_buffer& b) { llmcpu_build_gemv_f32(b, rows, cols); }));
+		lookup_or_build(p_->mu_, p_->gemv_, key, [&](jit_buffer& b) { llmcpu_build_gemv_f32(b, rows, cols); }));
 }
 
 size_t jit_kernel_cache::size() const
 {
 	std::shared_lock<std::shared_mutex> lk(p_->mu_);
-	return p_->gemv_.size() + p_->gemv_bf16w_f32x_.size()
-		+ p_->gemv_q8_0_1row_.size() + p_->gemv_q4_s_1row_.size()
-		+ p_->gemv_q8_0_3tok_.size() + p_->gemv_q4_s_3tok_.size();
+	return p_->gemv_.size() + p_->gemv_bf16w_f32x_.size() + p_->gemv_q8_0_1row_.size() + p_->gemv_q4_s_1row_.size() +
+	       p_->gemv_q8_0_3tok_.size() + p_->gemv_q4_s_3tok_.size();
 }
 
 llmcpu_gemv_bf16w_f32x_fn jit_kernel_cache::get_gemv_bf16w_f32x(const uint32_t rows, const uint32_t cols)
@@ -105,49 +103,44 @@ llmcpu_gemv_bf16w_f32x_fn jit_kernel_cache::get_gemv_bf16w_f32x(const uint32_t r
 	assert(rows > 0);
 	assert(cols > 0 && (cols % 8) == 0);
 	const uint64_t key = pack(rows, cols);
-	return reinterpret_cast<llmcpu_gemv_bf16w_f32x_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_bf16w_f32x_, key,
-		                [&](jit_buffer& b)
-		                {
-			                // Prefer the 4-rows-at-a-time builder when
-			                // rows is a multiple of 4: it reuses each
-			                // x-tile across 4 row accumulators, cutting
-			                // x-side bandwidth by ~4x.
-			                if ((rows % 4) == 0)
-				                llmcpu_build_gemv_bf16w_f32x_4row(b, rows, cols);
-			                else
-				                llmcpu_build_gemv_bf16w_f32x(b, rows, cols);
-		                }));
+	return reinterpret_cast<llmcpu_gemv_bf16w_f32x_fn>(lookup_or_build(p_->mu_, p_->gemv_bf16w_f32x_, key,
+	                                                                   [&](jit_buffer& b)
+	{
+		// Prefer the 4-rows-at-a-time builder when
+		// rows is a multiple of 4: it reuses each
+		// x-tile across 4 row accumulators, cutting
+		// x-side bandwidth by ~4x.
+		if ((rows % 4) == 0) llmcpu_build_gemv_bf16w_f32x_4row(b, rows, cols);
+		else llmcpu_build_gemv_bf16w_f32x(b, rows, cols);
+	}));
 }
 
 llmcpu_gemv_q8_0_1row_fn jit_kernel_cache::get_gemv_q8_0_1row(const uint32_t cols)
 {
 	assert(cols > 0 && (cols % 32) == 0);
-	return reinterpret_cast<llmcpu_gemv_q8_0_1row_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_q8_0_1row_, cols,
-		                [&](jit_buffer& b) { llmcpu_build_gemv_q8_0_f32x_1row(b, cols); }));
+	return reinterpret_cast<llmcpu_gemv_q8_0_1row_fn>(lookup_or_build(p_->mu_, p_->gemv_q8_0_1row_, cols,
+	                                                                  [&](jit_buffer& b)
+	{ llmcpu_build_gemv_q8_0_f32x_1row(b, cols); }));
 }
 
 llmcpu_gemv_q4_s_1row_fn jit_kernel_cache::get_gemv_q4_s_1row(const uint32_t cols)
 {
 	assert(cols > 0 && (cols % 32) == 0);
-	return reinterpret_cast<llmcpu_gemv_q4_s_1row_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_q4_s_1row_, cols,
-		                [&](jit_buffer& b) { llmcpu_build_gemv_q4_s_f32x_1row(b, cols); }));
+	return reinterpret_cast<llmcpu_gemv_q4_s_1row_fn>(lookup_or_build(p_->mu_, p_->gemv_q4_s_1row_, cols,
+	                                                                  [&](jit_buffer& b)
+	{ llmcpu_build_gemv_q4_s_f32x_1row(b, cols); }));
 }
 
 llmcpu_gemv_3tok_fn jit_kernel_cache::get_gemv_q8_0_3tok(const uint32_t cols)
 {
 	assert(cols > 0 && (cols % 32) == 0);
-	return reinterpret_cast<llmcpu_gemv_3tok_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_q8_0_3tok_, cols,
-		                [&](jit_buffer& b) { llmcpu_build_gemv_q8_0_f32x_3tok(b, cols); }));
+	return reinterpret_cast<llmcpu_gemv_3tok_fn>(lookup_or_build(p_->mu_, p_->gemv_q8_0_3tok_, cols, [&](jit_buffer& b)
+	{ llmcpu_build_gemv_q8_0_f32x_3tok(b, cols); }));
 }
 
 llmcpu_gemv_3tok_fn jit_kernel_cache::get_gemv_q4_s_3tok(const uint32_t cols)
 {
 	assert(cols > 0 && (cols % 32) == 0);
-	return reinterpret_cast<llmcpu_gemv_3tok_fn>(
-		lookup_or_build(p_->mu_, p_->gemv_q4_s_3tok_, cols,
-		                [&](jit_buffer& b) { llmcpu_build_gemv_q4_s_f32x_3tok(b, cols); }));
+	return reinterpret_cast<llmcpu_gemv_3tok_fn>(lookup_or_build(p_->mu_, p_->gemv_q4_s_3tok_, cols, [&](jit_buffer& b)
+	{ llmcpu_build_gemv_q4_s_f32x_3tok(b, cols); }));
 }

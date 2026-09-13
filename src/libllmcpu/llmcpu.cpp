@@ -23,8 +23,7 @@ namespace
 
 	// C callers cannot catch C++ exceptions, so none may cross the API.
 	// The library only throws std::bad_alloc in practice.
-	template <typename F>
-	llmcpu_status guarded(F&& body)
+	template <typename F> llmcpu_status guarded(F&& body)
 	{
 		try
 		{
@@ -56,10 +55,8 @@ namespace
 
 	bool valid_sampler(const llmcpu_sampler_params& p)
 	{
-		return finite_float(p.temperature) && p.temperature >= 0.0f
-			&& p.top_k >= 0
-			&& finite_float(p.top_p) && p.top_p >= 0.0f && p.top_p <= 1.0f
-			&& finite_float(p.min_p) && p.min_p >= 0.0f && p.min_p <= 1.0f;
+		return finite_float(p.temperature) && p.temperature >= 0.0f && p.top_k >= 0 && finite_float(p.top_p) &&
+		       p.top_p >= 0.0f && p.top_p <= 1.0f && finite_float(p.min_p) && p.min_p >= 0.0f && p.min_p <= 1.0f;
 	}
 
 	llmcpu_status invalid_sampler(const char* function)
@@ -85,7 +82,8 @@ llmcpu_status llmcpu_model_load_avx(const char* path, const llmcpu_model_params*
 	});
 }
 
-extern "C" {
+extern "C"
+{
 
 // ---- models -------------------------------------------------------------
 
@@ -121,8 +119,14 @@ llmcpu_model_info llmcpu_model_get_info(const llmcpu_model* model)
 
 // ---- tokens -------------------------------------------------------------
 
-llmcpu_token llmcpu_token_bos(const llmcpu_model* model) { return model ? model->vocab.bos_id : LLMCPU_TOKEN_NULL; }
-llmcpu_token llmcpu_token_eos(const llmcpu_model* model) { return model ? model->vocab.eos_id : LLMCPU_TOKEN_NULL; }
+llmcpu_token llmcpu_token_bos(const llmcpu_model* model)
+{
+	return model ? model->vocab.bos_id : LLMCPU_TOKEN_NULL;
+}
+llmcpu_token llmcpu_token_eos(const llmcpu_model* model)
+{
+	return model ? model->vocab.eos_id : LLMCPU_TOKEN_NULL;
+}
 
 bool llmcpu_token_is_eog(const llmcpu_model* model, const llmcpu_token token)
 {
@@ -170,7 +174,8 @@ const char* llmcpu_token_text(const llmcpu_model* model, const llmcpu_token toke
 
 // ---- sessions -------------------------------------------------------------
 
-llmcpu_status llmcpu_session_create(const llmcpu_model* model, const llmcpu_session_params* params, llmcpu_session** session)
+llmcpu_status llmcpu_session_create(const llmcpu_model* model, const llmcpu_session_params* params,
+                                    llmcpu_session** session)
 {
 	if (session) *session = nullptr;
 	if (!model || !session) return invalid("llmcpu_session_create needs a model and somewhere to put the session");
@@ -198,7 +203,10 @@ void llmcpu_session_reset(llmcpu_session* session)
 	if (session) session_reset(*session);
 }
 
-int32_t llmcpu_session_n_ctx(const llmcpu_session* session) { return session ? session->cache.n_ctx : 0; }
+int32_t llmcpu_session_n_ctx(const llmcpu_session* session)
+{
+	return session ? session->cache.n_ctx : 0;
+}
 
 int32_t llmcpu_session_n_past(const llmcpu_session* session)
 {
@@ -274,8 +282,9 @@ llmcpu_status llmcpu_session_chat(llmcpu_session* session, const char* message, 
 	return st;
 }
 
-llmcpu_status llmcpu_session_translate(llmcpu_session* session, const char* text, const char* source, const char* target,
-                                       const llmcpu_generate_params* params, llmcpu_generate_result* result)
+llmcpu_status llmcpu_session_translate(llmcpu_session* session, const char* text, const char* source,
+                                       const char* target, const llmcpu_generate_params* params,
+                                       llmcpu_generate_result* result)
 {
 	if (!session || !text || !source || !target)
 		return invalid("llmcpu_session_translate needs a session, the text, and both languages");

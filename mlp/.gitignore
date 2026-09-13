@@ -1,7 +1,0 @@
-/.vs
-*.exe
-*.pdb
-/build
-/out
-CMakeUserPresets.json
-/py/data/FashionMNIST/raw

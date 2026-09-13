@@ -64,13 +64,11 @@ namespace
 		const llmcpu_session_params session = llmcpu_session_default_params();
 		const llmcpu_sampler_params sampler = llmcpu_sampler_default_params();
 		const llmcpu_generate_params generate = llmcpu_generate_default_params();
-		return model.weights == LLMCPU_WEIGHTS_Q8_0 && model.progress == nullptr
-			&& session.n_ctx == 0 && session.seed == 0 && session.system_prompt == nullptr
-			&& session.kv_type == LLMCPU_KV_BF16 && !session.thinking && generate.on_thinking == nullptr
-			&& sampler.temperature == 0.7f && sampler.top_k == 40
-			&& sampler.top_p == 0.95f && sampler.min_p == 0.05f
-			&& generate.max_tokens == 0 && generate.on_text == nullptr
-			&& generate.sampler.temperature == sampler.temperature;
+		return model.weights == LLMCPU_WEIGHTS_Q8_0 && model.progress == nullptr && session.n_ctx == 0 &&
+		       session.seed == 0 && session.system_prompt == nullptr && session.kv_type == LLMCPU_KV_BF16 &&
+		       !session.thinking && generate.on_thinking == nullptr && sampler.temperature == 0.7f &&
+		       sampler.top_k == 40 && sampler.top_p == 0.95f && sampler.min_p == 0.05f && generate.max_tokens == 0 &&
+		       generate.on_text == nullptr && generate.sampler.temperature == sampler.temperature;
 	}
 
 	bool test_llmcpu_api_rejects_invalid_handles()
@@ -80,9 +78,8 @@ namespace
 		const llmcpu_status load = llmcpu_model_load(nullptr, nullptr, &model);
 		const llmcpu_status create = llmcpu_session_create(nullptr, nullptr, &session);
 		const int32_t token_count = llmcpu_tokenize(nullptr, nullptr, 0, false, nullptr, 0);
-		return load == LLMCPU_ERR_INVALID_ARGUMENT && model == nullptr
-			&& create == LLMCPU_ERR_INVALID_ARGUMENT && session == nullptr
-			&& token_count == -1 && llmcpu_last_error()[0] != '\0';
+		return load == LLMCPU_ERR_INVALID_ARGUMENT && model == nullptr && create == LLMCPU_ERR_INVALID_ARGUMENT &&
+		       session == nullptr && token_count == -1 && llmcpu_last_error()[0] != '\0';
 	}
 
 	// llmcpu_last_error() has a fixed size; a message cut to fit must not end
@@ -122,9 +119,16 @@ namespace
 		if (!take("\xF0", false).empty() || rest != "\xF0") return false;
 		if (take(rest + "\x9F\x98\x80", false) != "\xF0\x9F\x98\x80" || !rest.empty()) return false;
 		// A broken character is replaced as soon as the break shows.
-		if (take("\xE4\xB8" "a", false) != fffd + "a" || !rest.empty()) return false;
+		if (take("\xE4\xB8"
+		         "a",
+		         false) != fffd + "a" ||
+		    !rest.empty())
+			return false;
 		// Stray continuation and lead bytes; overlong, surrogate, past U+10FFFF.
-		if (take("\x80" "b\xFF", false) != fffd + "b" + fffd) return false;
+		if (take("\x80"
+		         "b\xFF",
+		         false) != fffd + "b" + fffd)
+			return false;
 		if (take("\xC0\xAF", false) != fffd + fffd) return false;
 		if (take("\xED\xA0\x80", false) != fffd + fffd + fffd) return false;
 		if (take("\xF4\x90\x80\x80", false) != fffd + fffd + fffd + fffd) return false;
@@ -224,8 +228,7 @@ namespace
 		{
 			if (!close(y_jit[r], y_ref[r], 1e-4f))
 			{
-				std::printf("    gemv rows=%u cols=%u r=%u jit=%g ref=%g\n",
-				            rows, cols, r, y_jit[r], y_ref[r]);
+				std::printf("    gemv rows=%u cols=%u r=%u jit=%g ref=%g\n", rows, cols, r, y_jit[r], y_ref[r]);
 				return false;
 			}
 		}
@@ -303,7 +306,7 @@ namespace
 		float out[5];
 		llmcpu_gelu_f32(out, spot, 5);
 		if (!close(out[0], 0.0f, 1e-6f)) return false;
-		if (!close(out[1], 0.841192f, 1e-4f)) return false; // GELU(1)  ~ 0.8412
+		if (!close(out[1], 0.841192f, 1e-4f)) return false;  // GELU(1)  ~ 0.8412
 		if (!close(out[2], -0.158808f, 1e-4f)) return false; // GELU(-1) ~ -0.1588
 		return true;
 	}
@@ -497,12 +500,10 @@ namespace
 		std::uniform_real_distribution<float> d(-100.0f, 100.0f);
 		constexpr size_t N = 137; // not a multiple of 8 -> exercise tail
 		std::vector<llmcpu_bf16_t> src(N);
-		for (size_t i = 0; i < N; ++i)
-			src[i] = llmcpu_f32_to_bf16(d(rng));
+		for (size_t i = 0; i < N; ++i) src[i] = llmcpu_f32_to_bf16(d(rng));
 		std::vector<float> got(N), ref(N);
 		llmcpu_bf16_to_f32_row(src.data(), got.data(), N);
-		for (size_t i = 0; i < N; ++i)
-			ref[i] = llmcpu_bf16_to_f32(src[i]);
+		for (size_t i = 0; i < N; ++i) ref[i] = llmcpu_bf16_to_f32(src[i]);
 		for (size_t i = 0; i < N; ++i)
 			if (got[i] != ref[i]) return false;
 		return true;
@@ -520,8 +521,7 @@ namespace
 		};
 		// E2B/E4B Gemma shapes plus odd small ones for the tail path.
 		const sh shapes[] = {
-			{1, 8}, {7, 5}, {16, 1536},
-			{1536, 1536}, {2048, 1536}, {6144, 1536},
+			{1, 8}, {7, 5}, {16, 1536}, {1536, 1536}, {2048, 1536}, {6144, 1536},
 		};
 		for (const auto s : shapes)
 		{
@@ -542,8 +542,7 @@ namespace
 			{
 				double acc = 0.0;
 				const float* row = Wf32.data() + static_cast<size_t>(r) * s.cols;
-				for (uint32_t k = 0; k < s.cols; ++k)
-					acc += static_cast<double>(row[k]) * x[k];
+				for (uint32_t k = 0; k < s.cols; ++k) acc += static_cast<double>(row[k]) * x[k];
 				ref[r] = static_cast<float>(acc);
 			}
 			// FMA reorders rounding vs scalar; allow modest relative error.
@@ -551,8 +550,7 @@ namespace
 			{
 				if (!close(y[r], ref[r], 1e-3f))
 				{
-					std::printf("    gemv_bf16w r=%u y=%g ref=%g (rows=%u cols=%u)\n",
-					            r, y[r], ref[r], s.rows, s.cols);
+					std::printf("    gemv_bf16w r=%u y=%g ref=%g (rows=%u cols=%u)\n", r, y[r], ref[r], s.rows, s.cols);
 					return false;
 				}
 			}
@@ -593,16 +591,14 @@ namespace
 			{
 				double acc = 0.0;
 				const float* row = Wf32.data() + static_cast<size_t>(r) * s.cols;
-				for (uint32_t k = 0; k < s.cols; ++k)
-					acc += static_cast<double>(row[k]) * x[k];
+				for (uint32_t k = 0; k < s.cols; ++k) acc += static_cast<double>(row[k]) * x[k];
 				ref[r] = static_cast<float>(acc);
 			}
 			int ref_best = 0;
 			for (uint32_t r = 1; r < s.rows; ++r)
 				if (ref[r] > ref[ref_best]) ref_best = static_cast<int>(r);
 
-			const int got = llmcpu_gemv_bf16w_argmax_f32x(W.data(), x.data(),
-			                                              s.rows, s.cols);
+			const int got = llmcpu_gemv_bf16w_argmax_f32x(W.data(), x.data(), s.rows, s.cols);
 			// FMA reorder may flip ties; if got != ref_best require their
 			// values to be within tolerance.
 			if (got != ref_best)
@@ -611,9 +607,8 @@ namespace
 				const float tol = 1e-3f * std::max(1.0f, std::fabs(ref[ref_best]));
 				if (diff > tol)
 				{
-					std::printf("    argmax got=%d ref=%d ref_v=%g got_v=%g (rows=%u cols=%u)\n",
-					            got, ref_best, ref[ref_best], ref[got],
-					            s.rows, s.cols);
+					std::printf("    argmax got=%d ref=%d ref_v=%g got_v=%g (rows=%u cols=%u)\n", got, ref_best,
+					            ref[ref_best], ref[got], s.rows, s.cols);
 					return false;
 				}
 			}
@@ -655,8 +650,8 @@ namespace
 					const float ref = Wf[r * cols + b * 32 + k];
 					if (std::fabs(got - ref) > scale + 1e-6f)
 					{
-						std::printf("    q8_0 roundtrip r=%zu b=%zu k=%zu got=%g ref=%g scale=%g\n",
-						            r, b, k, got, ref, scale);
+						std::printf("    q8_0 roundtrip r=%zu b=%zu k=%zu got=%g ref=%g scale=%g\n", r, b, k, got, ref,
+						            scale);
 						return false;
 					}
 				}
@@ -678,8 +673,7 @@ namespace
 		};
 		// cover small (single-thread) and parallel paths.
 		const sh shapes[] = {
-			{1, 32}, {8, 64}, {64, 128},
-			{256, 256}, {512, 512}, {2048, 2048},
+			{1, 32}, {8, 64}, {64, 128}, {256, 256}, {512, 512}, {2048, 2048},
 		};
 		for (const auto s : shapes)
 		{
@@ -688,14 +682,12 @@ namespace
 
 			std::vector<int8_t> qs(W.size());
 			std::vector<uint16_t> scales(static_cast<size_t>(s.rows) * (s.cols / 32));
-			llmcpu_quantize_bf16_to_q8_0(W.data(), qs.data(), scales.data(),
-			                             s.rows, s.cols);
+			llmcpu_quantize_bf16_to_q8_0(W.data(), qs.data(), scales.data(), s.rows, s.cols);
 
 			std::vector<float> x(s.cols), y(s.rows), ref(s.rows);
 			for (auto& v : x) v = d(rng);
 
-			llmcpu_gemv_q8_0_f32x(qs.data(), scales.data(), x.data(), y.data(),
-			                      s.rows, s.cols);
+			llmcpu_gemv_q8_0_f32x(qs.data(), scales.data(), x.data(), y.data(), s.rows, s.cols);
 
 			// Reference: dequantize then dot, in double precision.
 			const size_t scale_stride = s.cols / 32;
@@ -718,8 +710,7 @@ namespace
 				const float tol = 1e-3f * std::max(1.0f, std::fabs(ref[r]));
 				if (std::fabs(y[r] - ref[r]) > tol)
 				{
-					std::printf("    q8_0 gemv r=%u y=%g ref=%g (rows=%u cols=%u)\n",
-					            r, y[r], ref[r], s.rows, s.cols);
+					std::printf("    q8_0 gemv r=%u y=%g ref=%g (rows=%u cols=%u)\n", r, y[r], ref[r], s.rows, s.cols);
 					return false;
 				}
 			}
@@ -794,7 +785,8 @@ namespace
 		llmcpu_quantize_f32_to_q4_s(flat.data(), fq, &fs, &fb, 32);
 		if (llmcpu_bf16_to_f32(fs) != 0.0f) return false;
 		if (llmcpu_bf16_to_f32(fb) != 3.5f) return false;
-		for (const unsigned char v : fq) if (v != 0) return false;
+		for (const unsigned char v : fq)
+			if (v != 0) return false;
 		return true;
 	}
 
@@ -828,8 +820,7 @@ namespace
 			uint32_t rows, cols;
 		};
 		const sh shapes[] = {
-			{1, 32}, {8, 64}, {64, 128},
-			{256, 256}, {512, 512}, {1024, 2048},
+			{1, 32}, {8, 64}, {64, 128}, {256, 256}, {512, 512}, {1024, 2048},
 		};
 		for (const auto s : shapes)
 		{
@@ -843,18 +834,15 @@ namespace
 			std::vector<uint16_t> biases(scales.size());
 			// Row by row: the layout is row-major over blocks.
 			for (uint32_t r = 0; r < s.rows; ++r)
-				llmcpu_quantize_f32_to_q4_s(W.data() + r * s.cols,
-				                            qs.data() + r * (s.cols / 2),
-				                            scales.data() + r * nblocks,
-				                            biases.data() + r * nblocks,
-				                            s.cols);
+				llmcpu_quantize_f32_to_q4_s(W.data() + r * s.cols, qs.data() + r * (s.cols / 2),
+				                            scales.data() + r * nblocks, biases.data() + r * nblocks, s.cols);
 
 			std::vector<float> x(s.cols), y(s.rows), xsum(nblocks);
 			for (auto& v : x) v = d(rng);
 			llmcpu_block_sums_f32(x.data(), xsum.data(), s.cols);
 
-			llmcpu_gemv_q4_s_f32x(qs.data(), scales.data(), biases.data(),
-			                      x.data(), xsum.data(), y.data(), s.rows, s.cols);
+			llmcpu_gemv_q4_s_f32x(qs.data(), scales.data(), biases.data(), x.data(), xsum.data(), y.data(), s.rows,
+			                      s.cols);
 
 			for (uint32_t r = 0; r < s.rows; ++r)
 			{
@@ -874,8 +862,7 @@ namespace
 				const float tol = 1e-3f * std::max(1.0f, std::fabs(ref));
 				if (std::fabs(y[r] - ref) > tol)
 				{
-					std::printf("    q4 gemv r=%u y=%g ref=%g (rows=%u cols=%u)\n",
-					            r, y[r], ref, s.rows, s.cols);
+					std::printf("    q4 gemv r=%u y=%g ref=%g (rows=%u cols=%u)\n", r, y[r], ref, s.rows, s.cols);
 					return false;
 				}
 			}
@@ -901,11 +888,11 @@ namespace
 		e.mov_r64_load_disp8(gpr::r10, gpr::rdx, 8);
 		const uint8_t want[] = {
 			0xC4, 0x42, 0x15, 0xB8, 0x44, 0x82, 0x20, // vfmadd231ps ymm8, ymm13, [r10+rax*4+32]
-			0xC4, 0xC1, 0x05, 0x72, 0xF5, 0x1C, // vpslld ymm15, ymm13, 28
+			0xC4, 0xC1, 0x05, 0x72, 0xF5, 0x1C,       // vpslld ymm15, ymm13, 28
 			0xC4, 0xE1, 0x78, 0x11, 0x7C, 0x24, 0x10, // vmovups [rsp+16], xmm7
-			0xC4, 0x22, 0x7D, 0x21, 0x2C, 0x19, // vpmovsxbd ymm13, [rcx+r11]
-			0xC4, 0x43, 0x7D, 0x19, 0xC1, 0x01, // vextractf128 xmm9, ymm8, 1
-			0x4C, 0x8B, 0x52, 0x08, // mov r10, [rdx+8]
+			0xC4, 0x22, 0x7D, 0x21, 0x2C, 0x19,       // vpmovsxbd ymm13, [rcx+r11]
+			0xC4, 0x43, 0x7D, 0x19, 0xC1, 0x01,       // vextractf128 xmm9, ymm8, 1
+			0x4C, 0x8B, 0x52, 0x08,                   // mov r10, [rdx+8]
 		};
 		return buf.size() == sizeof(want) && std::memcmp(buf.staging_data(), want, sizeof(want)) == 0;
 	}
@@ -932,8 +919,8 @@ namespace
 				std::vector<uint16_t> s8(rows * nblocks), s4(rows * nblocks), b4(rows * nblocks);
 				llmcpu_quantize_bf16_to_q8_0(Wb.data(), q8.data(), s8.data(), rows, cols);
 				for (uint32_t r = 0; r < rows; ++r)
-					llmcpu_quantize_f32_to_q4_s(W.data() + r * cols, q4.data() + r * (cols / 2), s4.data() + r * nblocks,
-					                            b4.data() + r * nblocks, cols);
+					llmcpu_quantize_f32_to_q4_s(W.data() + r * cols, q4.data() + r * (cols / 2),
+					                            s4.data() + r * nblocks, b4.data() + r * nblocks, cols);
 				std::vector<float> Y(static_cast<size_t>(n_batch) * rows), y(rows);
 				llmcpu_gemv_q8_0_f32x_batch(q8.data(), s8.data(), X.data(), cols, Y.data(), rows, rows, cols, n_batch);
 				for (uint32_t t = 0; t < n_batch; ++t)
@@ -941,8 +928,8 @@ namespace
 					llmcpu_gemv_q8_0_f32x(q8.data(), s8.data(), X.data() + t * cols, y.data(), rows, cols);
 					if (std::memcmp(y.data(), Y.data() + t * rows, rows * sizeof(float)) != 0) return false;
 				}
-				llmcpu_gemv_q4_s_f32x_batch(q4.data(), s4.data(), b4.data(), X.data(), cols, XS.data(), nblocks, Y.data(),
-				                            rows, rows, cols, n_batch);
+				llmcpu_gemv_q4_s_f32x_batch(q4.data(), s4.data(), b4.data(), X.data(), cols, XS.data(), nblocks,
+				                            Y.data(), rows, rows, cols, n_batch);
 				for (uint32_t t = 0; t < n_batch; ++t)
 				{
 					llmcpu_gemv_q4_s_f32x(q4.data(), s4.data(), b4.data(), X.data() + t * cols, XS.data() + t * nblocks,
@@ -964,7 +951,7 @@ namespace
 		const uint32_t m = bits & 0x7FFFFFu;
 
 		if (e >= 31) return static_cast<uint16_t>((s << 15) | (0x1Fu << 10)); // overflow -> inf
-		if (e <= 0) return static_cast<uint16_t>(s << 15); // underflow -> 0
+		if (e <= 0) return static_cast<uint16_t>(s << 15);                    // underflow -> 0
 		// round-to-nearest-even on the 13 dropped bits
 		const uint32_t round = (m >> 12) & 1u;
 		const uint32_t sticky = (m & 0xFFFu) ? 1u : 0u;
@@ -989,10 +976,16 @@ namespace
 		// dmin = 0 (already memset)
 		uint8_t* sc = out + 4;
 		// sub-blocks 0..3: scale in low 6 of sc[0..3]; min = 0 in sc[4..7].
-		sc[0] = 1; sc[1] = 1; sc[2] = 1; sc[3] = 1;
+		sc[0] = 1;
+		sc[1] = 1;
+		sc[2] = 1;
+		sc[3] = 1;
 		// sub-blocks 4..7: scale low 4 in sc[8..11], min in sc[8..11]>>4.
 		// High 2 bits of scale come from sc[0..3]>>6 (=0). Want scale=1.
-		sc[8] = 0x01; sc[9] = 0x01; sc[10] = 0x01; sc[11] = 0x01;
+		sc[8] = 0x01;
+		sc[9] = 0x01;
+		sc[10] = 0x01;
+		sc[11] = 0x01;
 		std::memcpy(out + 16, qs, 128);
 	}
 
@@ -1036,8 +1029,8 @@ namespace
 			uint32_t type;
 			bool has_min, has_high;
 		};
-		for (const format f : {format{2, false, false}, format{3, true, false}, format{6, false, true},
-		                       format{7, true, true}})
+		for (const format f :
+		     {format{2, false, false}, format{3, true, false}, format{6, false, true}, format{7, true, true}})
 		{
 			int q[32];
 			for (int j = 0; j < 32; ++j) q[j] = f.has_high ? (j * 11 + 5) % 32 : (j * 7 + 3) % 16;
@@ -1061,7 +1054,8 @@ namespace
 				block[at + j] = static_cast<uint8_t>((q[j] & 0x0F) | ((q[j + 16] & 0x0F) << 4));
 
 			float out[32];
-			if (llmcpu_quant_block_elems(f.type) != 32 || !llmcpu_dequantize_to_f32(f.type, block, out, 32)) return false;
+			if (llmcpu_quant_block_elems(f.type) != 32 || !llmcpu_dequantize_to_f32(f.type, block, out, 32))
+				return false;
 			const int centre = f.has_min ? 0 : (f.has_high ? 16 : 8);
 			for (int j = 0; j < 32; ++j)
 				if (out[j] != static_cast<float>(q[j] - centre) * d + (f.has_min ? m : 0.0f)) return false;
@@ -1114,8 +1108,10 @@ namespace
 		llmcpu_dequantize_q5_k_to_f32(blk, out, 256);
 		for (int j = 0; j < 4; ++j)
 		{
-			for (int k = 0; k < 32; ++k) if (out[j * 64 + k] != 1.0f) return false;
-			for (int k = 0; k < 32; ++k) if (out[j * 64 + 32 + k] != 2.0f) return false;
+			for (int k = 0; k < 32; ++k)
+				if (out[j * 64 + k] != 1.0f) return false;
+			for (int k = 0; k < 32; ++k)
+				if (out[j * 64 + 32 + k] != 2.0f) return false;
 		}
 
 		// Case 2: qh all 0xFF → every element gets +16 added.
@@ -1123,8 +1119,10 @@ namespace
 		llmcpu_dequantize_q5_k_to_f32(blk, out, 256);
 		for (int j = 0; j < 4; ++j)
 		{
-			for (int k = 0; k < 32; ++k) if (out[j * 64 + k] != 17.0f) return false;
-			for (int k = 0; k < 32; ++k) if (out[j * 64 + 32 + k] != 18.0f) return false;
+			for (int k = 0; k < 32; ++k)
+				if (out[j * 64 + k] != 17.0f) return false;
+			for (int k = 0; k < 32; ++k)
+				if (out[j * 64 + 32 + k] != 18.0f) return false;
 		}
 		return true;
 	}
@@ -1143,8 +1141,8 @@ namespace
 		const uint16_t d_smallest_subnormal = 0x0001; // 2^-24
 		std::memcpy(blk + 0, &d_smallest_subnormal, 2);
 		// dmin = 0 (already)
-		blk[4] = 1; // scales[0] = sc=1, mn=0
-		blk[8] = 0; // scales[8..11] = 0 (unused for j<4)
+		blk[4] = 1;                       // scales[0] = sc=1, mn=0
+		blk[8] = 0;                       // scales[8..11] = 0 (unused for j<4)
 		std::memset(blk + 16, 0x11, 128); // qs: low=1, high=1
 
 		float out[256];
@@ -1358,8 +1356,7 @@ namespace
 		for (size_t i = 0; i < n_embd; ++i)
 		{
 			const size_t gi = tok * n_embd + i;
-			const float ref = static_cast<float>(qs[gi])
-				* llmcpu_bf16_to_f32(scales[tok * nblocks + i / 32]) * scale;
+			const float ref = static_cast<float>(qs[gi]) * llmcpu_bf16_to_f32(scales[tok * nblocks + i / 32]) * scale;
 			if (!close(y[i], ref, 1e-5f)) return false;
 			// And within Q8_0 error of the original value.
 			if (std::fabs(y[i] - src[gi] * scale) > 0.05f) return false;
@@ -1380,16 +1377,13 @@ namespace
 		std::vector<uint8_t> qs(n_vocab * n_embd / 2);
 		std::vector<uint16_t> scales(n_vocab * nblocks), biases(n_vocab * nblocks);
 		for (size_t r = 0; r < n_vocab; ++r)
-			llmcpu_quantize_f32_to_q4_s(src.data() + r * n_embd,
-			                            qs.data() + r * (n_embd / 2),
-			                            scales.data() + r * nblocks,
-			                            biases.data() + r * nblocks, n_embd);
+			llmcpu_quantize_f32_to_q4_s(src.data() + r * n_embd, qs.data() + r * (n_embd / 2),
+			                            scales.data() + r * nblocks, biases.data() + r * nblocks, n_embd);
 
 		constexpr int tok = 5;
 		constexpr float scale = 0.75f;
 		std::vector<float> y(n_embd);
-		llmcpu_embed_row_q4_s(y.data(), qs.data(), scales.data(), biases.data(),
-		                      tok, n_embd, scale);
+		llmcpu_embed_row_q4_s(y.data(), qs.data(), scales.data(), biases.data(), tok, n_embd, scale);
 
 		for (size_t b = 0; b < nblocks; ++b)
 		{
@@ -1398,10 +1392,8 @@ namespace
 			const float bi = llmcpu_bf16_to_f32(biases[tok * nblocks + b]);
 			for (size_t k = 0; k < 16; ++k)
 			{
-				if (!close(y[b * 32 + k], (sc * (blk[k] & 0x0F) + bi) * scale, 1e-5f))
-					return false;
-				if (!close(y[b * 32 + k + 16], (sc * (blk[k] >> 4) + bi) * scale, 1e-5f))
-					return false;
+				if (!close(y[b * 32 + k], (sc * (blk[k] & 0x0F) + bi) * scale, 1e-5f)) return false;
+				if (!close(y[b * 32 + k + 16], (sc * (blk[k] >> 4) + bi) * scale, 1e-5f)) return false;
 			}
 		}
 		// 4-bit over a [-2,2] spread: max error is half a step ~ 0.13.
@@ -1415,14 +1407,15 @@ namespace
 	// Writes a GGUF with no tensors and the single KV `key` whose encoded
 	// type and value bytes follow, under the UTF-8 file `name` in the temp
 	// directory. Returns the full UTF-8 path, or "" on failure.
-	std::string write_one_kv_gguf(const char* name, const char* key, const uint32_t type,
-	                              const void* value, const size_t value_bytes)
+	std::string write_one_kv_gguf(const char* name, const char* key, const uint32_t type, const void* value,
+	                              const size_t value_bytes)
 	{
 		std::error_code ec;
 		const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
 		if (ec) return {};
-		const std::filesystem::path path = dir / std::filesystem::path(
-			std::u8string(reinterpret_cast<const char8_t*>(name), std::strlen(name)));
+		const std::filesystem::path path = dir /
+		                                   std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(name),
+		                                                                       std::strlen(name)));
 		std::ofstream f(path, std::ios::binary);
 		const uint32_t magic = 0x46554747, version = 3;
 		const uint64_t tensors = 0, kvs = 1, key_len = std::strlen(key);
@@ -1443,7 +1436,8 @@ namespace
 	{
 		std::error_code ec;
 		std::filesystem::remove(std::filesystem::path(
-			std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size())), ec);
+									std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size())),
+		                        ec);
 	}
 
 	bool test_platform_replace_existing_file()
@@ -1474,8 +1468,12 @@ namespace
 
 		std::string error;
 		const bool replaced = platform_replace_file(path_u8(source), path_u8(destination), error);
-		std::ifstream result(destination, std::ios::binary);
-		const std::string contents((std::istreambuf_iterator<char>(result)), std::istreambuf_iterator<char>());
+		std::string contents;
+		{
+			// Closed before the file is removed below: Windows refuses to delete a file that is still open.
+			std::ifstream result(destination, std::ios::binary);
+			contents.assign(std::istreambuf_iterator<char>(result), std::istreambuf_iterator<char>());
+		}
 		const bool source_gone = !std::filesystem::exists(source, ec) && !ec;
 		const bool ok = replaced && contents == "verified replacement" && source_gone;
 		std::filesystem::remove(source, ec);
@@ -1489,13 +1487,12 @@ namespace
 	bool test_gguf_load_utf8_path()
 	{
 		const uint32_t alignment = 64;
-		const std::string path = write_one_kv_gguf(
-			"llmcpu-test-\xC3\xA9\xE2\x82\xAC\xE6\xBC\xA2.gguf", // é € 漢
-			"general.alignment", 4 /* UINT32 */, &alignment, sizeof(alignment));
+		const std::string path = write_one_kv_gguf("llmcpu-test-\xC3\xA9\xE2\x82\xAC\xE6\xBC\xA2.gguf", // é € 漢
+		                                           "general.alignment", 4 /* UINT32 */, &alignment, sizeof(alignment));
 		if (path.empty()) return false;
 		gguf_file g{};
-		const bool ok = gguf_load(path, g) && g.version == 3 && g.kv.size() == 1
-			&& g.alignment == 64 && g.tensors.empty();
+		const bool ok = gguf_load(path, g) && g.version == 3 && g.kv.size() == 1 && g.alignment == 64 &&
+		                g.tensors.empty();
 		remove_utf8(path);
 		return ok;
 	}
@@ -1510,8 +1507,8 @@ namespace
 		std::memcpy(value, &element_type, 4);
 		std::memcpy(value + 4, &length, 8);
 		value[12] = 7; // the only element actually present
-		const std::string path = write_one_kv_gguf("llmcpu-test-array.gguf", "bogus",
-		                                           9 /* ARRAY */, value, sizeof(value));
+		const std::string path = write_one_kv_gguf("llmcpu-test-array.gguf", "bogus", 9 /* ARRAY */, value,
+		                                           sizeof(value));
 		if (path.empty()) return false;
 		gguf_file g{};
 		const bool ok = !gguf_load(path, g) && g.kv.size() == 1 && g.kv[0].value.arr.empty();
@@ -1545,8 +1542,8 @@ namespace
 		append_u32(deep, 0); // ... UINT8
 		append_u64(deep, 1);
 		deep.push_back(7);
-		const std::string deep_path = write_one_kv_gguf("llmcpu-test-nested.gguf", "deep",
-		                                                9 /* ARRAY */, deep.data(), deep.size());
+		const std::string deep_path = write_one_kv_gguf("llmcpu-test-nested.gguf", "deep", 9 /* ARRAY */, deep.data(),
+		                                                deep.size());
 		std::vector<unsigned char> two;
 		append_u32(two, 0);
 		append_u64(two, 1);
@@ -1555,15 +1552,14 @@ namespace
 		append_u32(outer, 9);
 		append_u64(outer, 1);
 		outer.insert(outer.end(), two.begin(), two.end());
-		const std::string two_path = write_one_kv_gguf("llmcpu-test-nested2.gguf", "two",
-		                                               9 /* ARRAY */, outer.data(), outer.size());
+		const std::string two_path = write_one_kv_gguf("llmcpu-test-nested2.gguf", "two", 9 /* ARRAY */, outer.data(),
+		                                               outer.size());
 		if (deep_path.empty() || two_path.empty()) return false;
 		gguf_file g{};
 		const bool refused = !gguf_load(deep_path, g);
 		gguf_file g2{};
-		const bool accepted = gguf_load(two_path, g2) && g2.kv.size() == 1
-			&& g2.kv[0].value.arr.size() == 1 && g2.kv[0].value.arr[0].arr.size() == 1
-			&& g2.kv[0].value.arr[0].arr[0].u64 == 7;
+		const bool accepted = gguf_load(two_path, g2) && g2.kv.size() == 1 && g2.kv[0].value.arr.size() == 1 &&
+		                      g2.kv[0].value.arr[0].arr.size() == 1 && g2.kv[0].value.arr[0].arr[0].u64 == 7;
 		remove_utf8(deep_path);
 		remove_utf8(two_path);
 		return refused && accepted;
@@ -1579,20 +1575,19 @@ namespace
 		append_u32(value, 0); // UINT8
 		append_u64(value, length);
 		value.resize(value.size() + static_cast<size_t>(length), 7);
-		const std::string path = write_one_kv_gguf("llmcpu-test-bomb.gguf", "bomb", 9 /* ARRAY */,
-		                                           value.data(), value.size());
+		const std::string path = write_one_kv_gguf("llmcpu-test-bomb.gguf", "bomb", 9 /* ARRAY */, value.data(),
+		                                           value.size());
 		if (path.empty()) return false;
 		gguf_file g{};
-		const bool ok = !gguf_load(path, g) && llmcpu_last_status() == LLMCPU_ERR_BAD_FORMAT
-			&& g.kv.size() == 1 && g.kv[0].value.arr.empty();
+		const bool ok = !gguf_load(path, g) && llmcpu_last_status() == LLMCPU_ERR_BAD_FORMAT && g.kv.size() == 1 &&
+		                g.kv[0].value.arr.empty();
 		remove_utf8(path);
 		return ok;
 	}
 
 	// Writes a GGUF holding one F32 tensor of shape `dims` and `data_bytes`
 	// of zeroed data after the aligned descriptor table.
-	std::string write_one_tensor_gguf(const char* name, const std::vector<uint64_t>& dims,
-	                                  const size_t data_bytes)
+	std::string write_one_tensor_gguf(const char* name, const std::vector<uint64_t>& dims, const size_t data_bytes)
 	{
 		std::vector<unsigned char> bytes;
 		append_u32(bytes, 0x46554747);
@@ -1637,8 +1632,8 @@ namespace
 		}
 		const std::string good = write_one_tensor_gguf("llmcpu-test-shape-ok.gguf", {4, 2}, 32);
 		gguf_file g{};
-		ok = ok && !good.empty() && gguf_load(good, g) && g.tensors.size() == 1
-			&& gguf_tensor_nelements(g.tensors[0]) == 8;
+		ok = ok && !good.empty() && gguf_load(good, g) && g.tensors.size() == 1 &&
+		     gguf_tensor_nelements(g.tensors[0]) == 8;
 		remove_utf8(good);
 		return ok;
 	}
@@ -1664,15 +1659,12 @@ namespace
 			int window, pos, n_seq, first, last;
 		};
 		const expect cases[] = {
-			{true, 0, 5, 10, 0, 5}, // causal: the prefix
-			{true, 3, 5, 10, 3, 5}, // sliding: the last 3 positions
-			{true, 0, 5, 5, 0, 4}, // MTP drafter: every key the target evaluated
-			{true, 3, 5, 5, 3, 4},
-			{false, 0, 5, 10, 0, 9}, // bidirectional: everything
-			{false, 4, 5, 10, 3, 7}, // ...within |key - pos| <= window / 2
-			{false, 4, 0, 10, 0, 2},
-			{false, 4, 9, 10, 7, 9},
-			{false, 512, 300, 1000, 44, 556},
+			{true, 0, 5, 10, 0, 5},                           // causal: the prefix
+			{true, 3, 5, 10, 3, 5},                           // sliding: the last 3 positions
+			{true, 0, 5, 5, 0, 4},                            // MTP drafter: every key the target evaluated
+			{true, 3, 5, 5, 3, 4},   {false, 0, 5, 10, 0, 9}, // bidirectional: everything
+			{false, 4, 5, 10, 3, 7},                          // ...within |key - pos| <= window / 2
+			{false, 4, 0, 10, 0, 2}, {false, 4, 9, 10, 7, 9}, {false, 512, 300, 1000, 44, 556},
 		};
 		for (const expect& e : cases)
 		{
@@ -1720,7 +1712,7 @@ namespace
 		std::vector<unsigned char> b;
 		append_u32(b, 0x46554747);
 		append_u32(b, 3);
-		append_u64(b, 0); // tensors
+		append_u64(b, 0);                                             // tensors
 		append_u64(b, 3 + strings.size() + (merges.empty() ? 0 : 1)); // KVs
 		append_str(b, "tokenizer.ggml.tokens");
 		append_u32(b, 9); // ARRAY
@@ -1775,11 +1767,24 @@ namespace
 	bool test_vocab_user_defined_tokens()
 	{
 		const std::vector<std::pair<std::string, int32_t>> tokens = {
-			{"<pad>", 3}, {"<eos>", 3}, {"<bos>", 3}, {"<unk>", 3}, {"a", 1}, {"b", 1}, {"\xE2\x96\x81", 1},
-			{"<escape>", 4}, {"\n", 4}, {"\n\n", 4}, {"  ", 4}, {"<start_of_turn>", 3}, {"<end_of_turn>", 3},
-			{"<start_function_declaration>", 4}, {"<start_function_response>", 4},
+			{"<pad>", 3},
+			{"<eos>", 3},
+			{"<bos>", 3},
+			{"<unk>", 3},
+			{"a", 1},
+			{"b", 1},
+			{"\xE2\x96\x81", 1},
+			{"<escape>", 4},
+			{"\n", 4},
+			{"\n\n", 4},
+			{"  ", 4},
+			{"<start_of_turn>", 3},
+			{"<end_of_turn>", 3},
+			{"<start_function_declaration>", 4},
+			{"<start_function_response>", 4},
 		};
-		const std::string path = write_vocab_gguf("llmcpu-test-vocab.gguf", tokens, {{"tokenizer.ggml.model", "llama"}});
+		const std::string path = write_vocab_gguf("llmcpu-test-vocab.gguf", tokens,
+		                                          {{"tokenizer.ggml.model", "llama"}});
 		if (path.empty()) return false;
 		gguf_file g{};
 		model_vocab v;
@@ -1789,8 +1794,8 @@ namespace
 
 		const std::vector<int> got = vocab_tokenize(v, "a<escape>b\n\n\na  b", false);
 		const std::vector<int> want = {4, 7, 5, 9, 8, 4, 10, 5};
-		return got == want && v.chat == chat_format::gemma && v.developer_turn && vocab_is_eog(v, 14)
-			&& vocab_is_eog(v, 12) && !vocab_is_eog(v, 13);
+		return got == want && v.chat == chat_format::gemma && v.developer_turn && vocab_is_eog(v, 14) &&
+		       vocab_is_eog(v, 12) && !vocab_is_eog(v, 13);
 	}
 
 	// TranslateGemma's chat template carries its language list.
@@ -1800,7 +1805,7 @@ namespace
 			{"<pad>", 3}, {"<eos>", 3}, {"<bos>", 3}, {"<start_of_turn>", 3}, {"<end_of_turn>", 3}, {"\n", 4},
 		};
 		const std::string tpl = "{%- set languages = {\n    \"de\": \"German\",\n    \"pt-BR\": \"Portuguese\",\n}\n"
-			"-%}{{ bos_token }}{{ content[\"source_lang_code\"] }}";
+								"-%}{{ bos_token }}{{ content[\"source_lang_code\"] }}";
 		const std::string path = write_vocab_gguf("llmcpu-test-vocab-langs.gguf", tokens,
 		                                          {{"tokenizer.chat_template", tpl}});
 		if (path.empty()) return false;
@@ -1808,8 +1813,8 @@ namespace
 		model_vocab v;
 		const bool loaded = gguf_load(path, g) && vocab_load(g, v);
 		remove_utf8(path);
-		return loaded && v.chat == chat_format::gemma && !v.developer_turn && v.languages.size() == 2
-			&& v.languages["de"] == "German" && v.languages["pt-BR"] == "Portuguese";
+		return loaded && v.chat == chat_format::gemma && !v.developer_turn && v.languages.size() == 2 &&
+		       v.languages["de"] == "German" && v.languages["pt-BR"] == "Portuguese";
 	}
 
 	// Qwen's pre-tokenizers take digits one at a time, llama-bpe's in runs of
@@ -1824,7 +1829,8 @@ namespace
 		for (int i = 0; i < 3; ++i)
 		{
 			const std::string path = write_vocab_gguf("llmcpu-test-vocab-pre.gguf", tokens,
-			                                          {{"tokenizer.ggml.model", "gpt2"}, {"tokenizer.ggml.pre", pres[i]}},
+			                                          {{"tokenizer.ggml.model", "gpt2"},
+			                                           {"tokenizer.ggml.pre", pres[i]}},
 			                                          {"a b"});
 			if (path.empty()) return false;
 			gguf_file g{};
@@ -1834,20 +1840,20 @@ namespace
 		}
 
 		const std::string text = "ab 12345 \xE4\xBD\xA0\xE5\xA5\xBD\xEF\xBC\x9F\xE2\x86\x92x"; // "ab 12345 你好？→x"
-		const std::vector<std::string> want_qwen = {
-			"ab", " ", "1", "2", "3", "4", "5", " \xE4\xBD\xA0\xE5\xA5\xBD", "\xEF\xBC\x9F\xE2\x86\x92", "x"};
-		const std::vector<std::string> want_llama = {
-			"ab", " ", "123", "45", " \xE4\xBD\xA0\xE5\xA5\xBD", "\xEF\xBC\x9F\xE2\x86\x92", "x"};
+		const std::vector<std::string> want_qwen =
+			{"ab", " ", "1", "2", "3", "4", "5", " \xE4\xBD\xA0\xE5\xA5\xBD", "\xEF\xBC\x9F\xE2\x86\x92", "x"};
+		const std::vector<std::string> want_llama =
+			{"ab", " ", "123", "45", " \xE4\xBD\xA0\xE5\xA5\xBD", "\xEF\xBC\x9F\xE2\x86\x92", "x"};
 		// नमस्ते: न म स ् त े, where ् and े are combining marks.
 		const std::string hindi = "\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8\xE0\xA5\x8D\xE0\xA4\xA4\xE0\xA5\x87";
-		const std::vector<std::string> want_split = {
-			"\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8", "\xE0\xA5\x8D\xE0\xA4\xA4", "\xE0\xA5\x87"};
-		return v[0].pre == vocab_pre::llama3 && v[1].pre == vocab_pre::qwen2 && v[2].pre == vocab_pre::qwen35
-			&& vocab_pretokenize(v[0], text) == want_llama && vocab_pretokenize(v[1], text) == want_qwen
-			&& vocab_pretokenize(v[2], text) == want_qwen && vocab_pretokenize(v[0], hindi) == want_split
-			&& vocab_pretokenize(v[1], hindi) == want_split
-			&& vocab_pretokenize(v[2], hindi) == std::vector<std::string>{hindi}
-			&& vocab_tokenize(v[1], "ab", false) == std::vector<int>{2};
+		const std::vector<std::string> want_split = {"\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8", "\xE0\xA5\x8D\xE0\xA4\xA4",
+		                                             "\xE0\xA5\x87"};
+		return v[0].pre == vocab_pre::llama3 && v[1].pre == vocab_pre::qwen2 && v[2].pre == vocab_pre::qwen35 &&
+		       vocab_pretokenize(v[0], text) == want_llama && vocab_pretokenize(v[1], text) == want_qwen &&
+		       vocab_pretokenize(v[2], text) == want_qwen && vocab_pretokenize(v[0], hindi) == want_split &&
+		       vocab_pretokenize(v[1], hindi) == want_split &&
+		       vocab_pretokenize(v[2], hindi) == std::vector<std::string>{hindi} &&
+		       vocab_tokenize(v[1], "ab", false) == std::vector<int>{2};
 	}
 
 	// Qwen3.5's generation prompt (thinking off unless asked for) and
@@ -1879,8 +1885,10 @@ namespace
 	{
 		const std::vector<std::pair<std::string, int32_t>> tokens = {
 			{"<|endoftext|>", 3}, {"<|im_start|>", 3}, {"<|im_end|>", 3}, {"a", 1}, {"b", 1}, {"ab", 1},
-			{"<think>", 4}, {"</think>", 4},
+			{"<think>", 4},       {"</think>", 4},
 		};
+		// Each template is one string written as several literals.
+		// NOLINTBEGIN(bugprone-suspicious-missing-comma)
 		const std::string templates[] = {
 			"{{- '<|im_start|>system\\n' + messages[0]['content'] + '<|im_end|>\\n' }}{%- else %}"
 			"{{- '<|im_start|>system\\nYou are Qwen, a helpful assistant.<|im_end|>\\n' }}{%- endif %}"
@@ -1892,6 +1900,7 @@ namespace
 			k_qwen35_template,
 			k_qwen38_template,
 		};
+		// NOLINTEND(bugprone-suspicious-missing-comma)
 		const char* const want_system[] = {"You are Qwen, a helpful assistant.", "", "", "", ""};
 		const char* const want_open[] = {"", "<think>\n\n</think>\n\n", "<think>\n", "<think>\n\n</think>\n\n",
 		                                 "<think>\n\n</think>\n\n"};
@@ -1902,17 +1911,18 @@ namespace
 		{
 			const std::string path = write_vocab_gguf("llmcpu-test-vocab-chatml.gguf", tokens,
 			                                          {{"tokenizer.ggml.model", "gpt2"},
-			                                           {"tokenizer.chat_template", templates[i]}}, {"a b"});
+			                                           {"tokenizer.chat_template", templates[i]}},
+			                                          {"a b"});
 			if (path.empty()) return false;
 			gguf_file g{};
 			model_vocab v;
 			const bool loaded = gguf_load(path, g) && vocab_load(g, v);
 			remove_utf8(path);
-			if (!loaded || v.chat != chat_format::chatml || v.tok_turn_start != 1 || v.tok_turn_end != 2
-				|| v.default_system != want_system[i] || v.reply_open != want_open[i] || !vocab_is_eog(v, 2)
-				|| !vocab_is_eog(v, 0) || v.tok_thought_open != 6 || v.tok_thought_close != 7
-				|| v.reply_open_think != want_open_think[i] || v.can_think != want_can_think[i]
-				|| v.always_thinks != (i == 2) || v.think_instructions != want_instructions[i])
+			if (!loaded || v.chat != chat_format::chatml || v.tok_turn_start != 1 || v.tok_turn_end != 2 ||
+			    v.default_system != want_system[i] || v.reply_open != want_open[i] || !vocab_is_eog(v, 2) ||
+			    !vocab_is_eog(v, 0) || v.tok_thought_open != 6 || v.tok_thought_close != 7 ||
+			    v.reply_open_think != want_open_think[i] || v.can_think != want_can_think[i] ||
+			    v.always_thinks != (i == 2) || v.think_instructions != want_instructions[i])
 				return false;
 		}
 		return true;
@@ -1965,8 +1975,8 @@ namespace
 		{"<|endoftext|>", 3}, {"<|im_start|>", 3}, {"<|im_end|>", 3}, {"<think>", 4}, {"</think>", 4},
 	};
 	const std::vector<std::pair<std::string, int32_t>> k_gemma4_specials = {
-		{"<pad>", 3}, {"<eos>", 3}, {"<bos>", 3}, {"<|turn>", 3}, {"<turn|>", 3}, {"\n", 4}, {"<|think|>", 3},
-		{"<|channel>", 4}, {"<channel|>", 4},
+		{"<pad>", 3}, {"<eos>", 3},     {"<bos>", 3},      {"<|turn>", 3},    {"<turn|>", 3},
+		{"\n", 4},    {"<|think|>", 3}, {"<|channel>", 4}, {"<channel|>", 4},
 	};
 
 	// Chat turns with thinking on and off, as the templates write them:
@@ -1981,13 +1991,14 @@ namespace
 			"{%- if add_generation_prompt %}{{- '<|im_start|>assistant\\n' }}{%- if enable_thinking is defined and "
 			"enable_thinking is false %}{{- '<think>\\n\\n</think>\\n\\n' }}{%- endif %}{%- endif %}";
 		const std::string gemma4 = "{%- if enable_thinking -%}{{- '<|think|>\\n' -}}{%- endif -%}";
-		if (!load_ascii_vocab(k_chatml_specials, true, k_qwen38_template, q38)
-			|| !load_ascii_vocab(k_chatml_specials, true, qwen3, q3)
-			|| !load_ascii_vocab(k_gemma4_specials, false, gemma4, g4)
-			|| !load_ascii_vocab(k_gemma4_specials, false, gemma4 + "{{- '<|channel>thought\\n<channel|>' -}}", g26))
+		if (!load_ascii_vocab(k_chatml_specials, true, k_qwen38_template, q38) ||
+		    !load_ascii_vocab(k_chatml_specials, true, qwen3, q3) ||
+		    !load_ascii_vocab(k_gemma4_specials, false, gemma4, g4) ||
+		    !load_ascii_vocab(k_gemma4_specials, false, gemma4 + "{{- '<|channel>thought\\n<channel|>' -}}", g26))
 			return false;
-		if (!q38.can_think || !q3.can_think || !g4.can_think || !g26.can_think || g4.empty_thought || !g26.empty_thought
-			|| g4.chat != chat_format::gemma4 || !g4.thought_label || g4.tok_thought_open != g4.tok_channel_start)
+		if (!q38.can_think || !q3.can_think || !g4.can_think || !g26.can_think || g4.empty_thought ||
+		    !g26.empty_thought || g4.chat != chat_format::gemma4 || !g4.thought_label ||
+		    g4.tok_thought_open != g4.tok_channel_start)
 			return false;
 
 		auto turn = [](const model_vocab& v, const std::string& system, const bool think)
@@ -1998,25 +2009,26 @@ namespace
 		std::vector<int> context = first;
 		for (const int id : vocab_tokenize(q38, "Ok", false)) context.push_back(id);
 		context.push_back(q38.tok_turn_end);
-		return render_tokens(q38, first)
-				== "<|im_start|>system\nThink hard.\nThen answer.\n\nBe helpful.<|im_end|>\n<|im_start|>user\nHi"
-				"<|im_end|>\n<|im_start|>assistant\n<think>\n"
-			&& turn(q38, "", true)
-				== "<|im_start|>system\nThink hard.\nThen answer.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n"
-				"<|im_start|>assistant\n<think>\n"
-			&& turn(q38, "Be helpful.", false)
-				== "<|im_start|>system\nBe helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
-				"<think>\n\n</think>\n\n"
-			&& render_tokens(q38, session_turn_tokens(q38, context, "Be helpful.", "More", true))
-				== "\n<|im_start|>user\nMore<|im_end|>\n<|im_start|>assistant\n<think>\n"
-			&& turn(q3, "", true) == "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
-			&& turn(q3, "", false) == "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-			&& turn(g4, "Be helpful.", true)
-				== "<|turn>system\n<|think|>\nBe helpful.<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n"
-			&& turn(g4, "", true) == "<|turn>system\n<|think|>\n<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n"
-			&& turn(g4, "", false) == "<|turn>user\nHi<turn|>\n<|turn>model\n"
-			&& turn(g26, "", false) == "<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>"
-			&& turn(g26, "", true) == "<|turn>system\n<|think|>\n<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n";
+		return render_tokens(q38, first) ==
+		           "<|im_start|>system\nThink hard.\nThen answer.\n\nBe helpful.<|im_end|>\n<|im_start|>user\nHi"
+		           "<|im_end|>\n<|im_start|>assistant\n<think>\n" &&
+		       turn(q38, "", true) ==
+		           "<|im_start|>system\nThink hard.\nThen answer.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n"
+		           "<|im_start|>assistant\n<think>\n" &&
+		       turn(q38, "Be helpful.", false) ==
+		           "<|im_start|>system\nBe helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+		           "<think>\n\n</think>\n\n" &&
+		       render_tokens(q38, session_turn_tokens(q38, context, "Be helpful.", "More", true)) ==
+		           "\n<|im_start|>user\nMore<|im_end|>\n<|im_start|>assistant\n<think>\n" &&
+		       turn(q3, "", true) == "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n" &&
+		       turn(q3, "", false) ==
+		           "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" &&
+		       turn(g4, "Be helpful.", true) ==
+		           "<|turn>system\n<|think|>\nBe helpful.<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n" &&
+		       turn(g4, "", true) == "<|turn>system\n<|think|>\n<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n" &&
+		       turn(g4, "", false) == "<|turn>user\nHi<turn|>\n<|turn>model\n" &&
+		       turn(g26, "", false) == "<|turn>user\nHi<turn|>\n<|turn>model\n<|channel>thought\n<channel|>" &&
+		       turn(g26, "", true) == "<|turn>system\n<|think|>\n<turn|>\n<|turn>user\nHi<turn|>\n<|turn>model\n";
 	}
 
 	// A reply's reasoning and answer are told apart by the thought markers,
@@ -2027,8 +2039,8 @@ namespace
 	{
 		model_vocab q, g;
 		const std::string gemma4 = "{%- if enable_thinking -%}{{- '<|think|>\\n' -}}{%- endif -%}";
-		if (!load_ascii_vocab(k_chatml_specials, true, k_qwen38_template, q)
-			|| !load_ascii_vocab(k_gemma4_specials, false, gemma4, g))
+		if (!load_ascii_vocab(k_chatml_specials, true, k_qwen38_template, q) ||
+		    !load_ascii_vocab(k_gemma4_specials, false, gemma4, g))
 			return false;
 
 		// Routes `reply` after `context`: the reasoning shown, the answer
@@ -2069,9 +2081,14 @@ namespace
 		const split_result a = run(q, qp, ids(q, {{"Plan\n", -1}, {"", q.tok_thought_close}, {"\n\nDone", -1}}));
 		// Gemma 4: the model opens its thought channel and names it.
 		const std::vector<int> gp = session_turn_tokens(g, {}, "", "Hi", true);
-		const split_result b = run(g, gp, ids(g, {{"", g.tok_thought_open}, {"thought", -1}, {"", g.tok_newline},
-		                                          {"Why", -1}, {"", g.tok_newline}, {"", g.tok_thought_close},
-		                                          {"Sky", -1}}));
+		const split_result b = run(g, gp,
+		                           ids(g, {{"", g.tok_thought_open},
+		                                   {"thought", -1},
+		                                   {"", g.tok_newline},
+		                                   {"Why", -1},
+		                                   {"", g.tok_newline},
+		                                   {"", g.tok_thought_close},
+		                                   {"Sky", -1}}));
 		// Carrying on in the middle of the channel's name.
 		std::vector<int> gc = gp;
 		for (const int t : ids(g, {{"", g.tok_thought_open}, {"tho", -1}})) gc.push_back(t);
@@ -2080,13 +2097,13 @@ namespace
 		const split_result d = run(q, session_turn_tokens(q, {}, "", "Hi", false), ids(q, {{"\nA", -1}}));
 		// A reasoning block left open in an earlier turn does not reach this one.
 		std::vector<int> qc = qp;
-		for (const int t : ids(q, {{"x", -1}, {"", q.tok_turn_end}, {"\n", -1}, {"", q.tok_turn_start},
-		                          {"assistant\n", -1}}))
+		for (const int t :
+		     ids(q, {{"x", -1}, {"", q.tok_turn_end}, {"\n", -1}, {"", q.tok_turn_start}, {"assistant\n", -1}}))
 			qc.push_back(t);
 		const split_result e = run(q, qc, ids(q, {{"B", -1}}));
-		return a.thought == "Plan\n" && a.answer == "Done" && a.n_thought == 6 && b.thought == "Why\n"
-			&& b.answer == "Sky" && b.n_thought == 14 && c.thought == "X" && c.answer.empty() && d.answer == "A"
-			&& d.thought.empty() && e.answer == "B" && e.thought.empty();
+		return a.thought == "Plan\n" && a.answer == "Done" && a.n_thought == 6 && b.thought == "Why\n" &&
+		       b.answer == "Sky" && b.n_thought == 14 && c.thought == "X" && c.answer.empty() && d.answer == "A" &&
+		       d.thought.empty() && e.answer == "B" && e.thought.empty();
 	}
 
 	// ---- Gated DeltaNet kernels ------------------------------------------------
@@ -2572,7 +2589,10 @@ namespace
 		return g.write(name);
 	}
 
-	int tiny_token(const int i) { return k_tiny_tokens[(i * 7 + i / 11) % 11]; }
+	int tiny_token(const int i)
+	{
+		return k_tiny_tokens[(i * 7 + i / 11) % 11];
+	}
 
 	// Feed tokens [from, to) in batches of up to `batch`; true if each call
 	// leaves the same final hidden states in both caches.
@@ -2603,10 +2623,10 @@ namespace
 		{
 			llmcpu_model m;
 			model_kv_cache ring, full;
-			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && m.layers[0].sliding_window
-				&& !m.layers[1].sliding_window && model_kv_init(m, ring, 1200, 16) && model_kv_init(m, full, 1200, 16);
-			ok = ok && ring.bufs[0].rows == 256 && ring.bufs[0].window == 40 && ring.bufs[1].rows == 1200
-				&& ring.max_rewind == 216;
+			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && m.layers[0].sliding_window &&
+			     !m.layers[1].sliding_window && model_kv_init(m, ring, 1200, 16) && model_kv_init(m, full, 1200, 16);
+			ok = ok && ring.bufs[0].rows == 256 && ring.bufs[0].window == 40 && ring.bufs[1].rows == 1200 &&
+			     ring.max_rewind == 216;
 			if (ok)
 			{
 				// The same cache with the sliding layer kept in full.
@@ -2618,11 +2638,12 @@ namespace
 				full.bytes += 2 * (b.k.size() - ring.bufs[0].k.size());
 				full.max_rewind = std::numeric_limits<int>::max();
 			}
-			ok = ok && ring.bytes < full.bytes && forward_both(m, ring, full, 0, 700, 16)
-				&& forward_both(m, ring, full, 700, 720, 1);
-			ok = ok && model_kv_rewind(ring, 705) && model_kv_rewind(full, 705) && forward_both(m, ring, full, 705, 760, 16);
-			ok = ok && !model_kv_rewind(ring, 760 - 217) && ring.cur_pos == 760 && model_kv_rewind(ring, 760 - 216)
-				&& model_kv_rewind(ring, 0) && model_kv_rewind(full, 0) && forward_both(m, ring, full, 0, 300, 16);
+			ok = ok && ring.bytes < full.bytes && forward_both(m, ring, full, 0, 700, 16) &&
+			     forward_both(m, ring, full, 700, 720, 1);
+			ok = ok && model_kv_rewind(ring, 705) && model_kv_rewind(full, 705) &&
+			     forward_both(m, ring, full, 705, 760, 16);
+			ok = ok && !model_kv_rewind(ring, 760 - 217) && ring.cur_pos == 760 && model_kv_rewind(ring, 760 - 216) &&
+			     model_kv_rewind(ring, 0) && model_kv_rewind(full, 0) && forward_both(m, ring, full, 0, 300, 16);
 		}
 		remove_utf8(path);
 		return ok;
@@ -2646,14 +2667,15 @@ namespace
 			for (const bool f32 : {false, true})
 			{
 				model_kv_cache a, b;
-				ok = ok && model_kv_init(m, a, 1200, 16, f32) && model_kv_init(m, b, 1200, 16, f32)
-					&& forward_both(m, a, b, 0, 1100, 16);
+				ok = ok && model_kv_init(m, a, 1200, 16, f32) && model_kv_init(m, b, 1200, 16, f32) &&
+				     forward_both(m, a, b, 0, 1100, 16);
 				int ids[3] = {tiny_token(1100), tiny_token(1101), tiny_token(1102)};
 				ok = ok && model_forward(m, a, ids, 3, 1100);
 				const std::vector<float> batch(a.sx.begin(), a.sx.begin() + 3 * TINY_EMBD);
 				for (int t = 0; t < 3 && ok; ++t)
-					ok = model_forward(m, b, ids + t, 1, 1100 + t)
-						&& std::memcmp(b.sx.data(), batch.data() + t * TINY_EMBD, TINY_EMBD * sizeof(float)) == 0;
+					ok = model_forward(m, b, ids + t, 1, 1100 + t) &&
+					     // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): the bits are what must match
+					     std::memcmp(b.sx.data(), batch.data() + t * TINY_EMBD, TINY_EMBD * sizeof(float)) == 0;
 			}
 		}
 		remove_utf8(path);
@@ -2672,15 +2694,16 @@ namespace
 		{
 			llmcpu_model m;
 			model_kv_cache a, b;
-			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && m.hparams.n_layer == 4
-				&& m.hparams.n_layer_rs == 3 && m.layers[3].attn_gated && m.layers[3].rs_index < 0
-				&& model_kv_init(m, a, 64, 16) && model_kv_init(m, b, 64, 16)
-				&& model_forward(m, a, k_tiny_tokens, 11, 0);
+			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && m.hparams.n_layer == 4 &&
+			     m.hparams.n_layer_rs == 3 && m.layers[3].attn_gated && m.layers[3].rs_index < 0 &&
+			     model_kv_init(m, a, 64, 16) && model_kv_init(m, b, 64, 16) &&
+			     model_forward(m, a, k_tiny_tokens, 11, 0);
 			for (int t = 0; t < 11 && ok; ++t)
 			{
 				ok = model_forward(m, b, k_tiny_tokens + t, 1, t);
 				for (int i = 0; i < TINY_EMBD && ok; ++i)
-					ok = close(b.sx[static_cast<size_t>(i)], a.sx[static_cast<size_t>(t * TINY_EMBD + i)], 1e-4f);
+					ok = close(b.sx[static_cast<size_t>(i)],
+					           a.sx[static_cast<size_t>(t) * TINY_EMBD + static_cast<size_t>(i)], 1e-4f);
 			}
 		}
 		remove_utf8(path);
@@ -2698,19 +2721,20 @@ namespace
 		{
 			llmcpu_model m;
 			model_kv_cache c;
-			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && model_kv_init(m, c, 64, 16)
-				&& model_forward(m, c, k_tiny_tokens, 6, 0);
+			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && model_kv_init(m, c, 64, 16) &&
+			     model_forward(m, c, k_tiny_tokens, 6, 0);
 			model_state_save(c);
 			const size_t rows = 5 * TINY_EMBD;
 			ok = ok && model_forward(m, c, k_tiny_tokens + 6, 5, 6);
 			const std::vector<float> first(c.sx.begin(), c.sx.begin() + static_cast<ptrdiff_t>(rows));
-			ok = ok && model_state_restore(c) && c.cur_pos == 6 && model_forward(m, c, k_tiny_tokens + 6, 5, 6)
-				&& std::memcmp(first.data(), c.sx.data(), rows * sizeof(float)) == 0;
+			ok = ok && model_state_restore(c) && c.cur_pos == 6 && model_forward(m, c, k_tiny_tokens + 6, 5, 6) &&
+			     // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison): the bits are what must match
+			     std::memcmp(first.data(), c.sx.data(), rows * sizeof(float)) == 0;
 			c.cur_pos = 0;
 			ok = ok && model_forward(m, c, k_tiny_tokens, 11, 0);
 			for (int i = 0; i < TINY_EMBD && ok; ++i)
-				ok = close(c.sx[static_cast<size_t>(10 * TINY_EMBD + i)], first[static_cast<size_t>(4 * TINY_EMBD + i)],
-				           1e-5f);
+				ok = close(c.sx[size_t{10} * TINY_EMBD + static_cast<size_t>(i)],
+				           first[size_t{4} * TINY_EMBD + static_cast<size_t>(i)], 1e-5f);
 		}
 		remove_utf8(path);
 		return ok;
@@ -2743,8 +2767,8 @@ namespace
 				a.push_back(k_tiny_tokens[i % 11]);
 				b.push_back(k_tiny_tokens[(i * 7 + 3) % 11]);
 			}
-			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && session_init(s, m, sp)
-				&& session_eval(s, a.data(), 20) == LLMCPU_OK;
+			ok = model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) && session_init(s, m, sp) &&
+			     session_eval(s, a.data(), 20) == LLMCPU_OK;
 			const std::vector<float> la = ok ? logits() : std::vector<float>();
 			ok = ok && session_eval(s, b.data(), 20) == LLMCPU_OK && s.cache.saved_pos == 20;
 			const std::vector<float> lb = ok ? logits() : std::vector<float>();
@@ -2771,21 +2795,21 @@ namespace
 		bool ok;
 		{
 			llmcpu_model m;
-			ok = !model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr)
-				&& llmcpu_last_status() == LLMCPU_ERR_UNSUPPORTED_MODEL
-				&& std::strstr(llmcpu_last_error(), "blk.0.attn_qkv.scale") != nullptr;
+			ok = !model_load(path, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) &&
+			     llmcpu_last_status() == LLMCPU_ERR_UNSUPPORTED_MODEL &&
+			     std::strstr(llmcpu_last_error(), "blk.0.attn_qkv.scale") != nullptr;
 		}
 		remove_utf8(path);
 		for (const char* arch : {"qwen4exp", "qwen35moe"})
 		{
 			std::vector<unsigned char> value;
 			append_str(value, arch);
-			const std::string p = write_one_kv_gguf("llmcpu-test-qwen-arch.gguf", "general.architecture", 8 /* STRING */,
-			                                        value.data(), value.size());
+			const std::string p = write_one_kv_gguf("llmcpu-test-qwen-arch.gguf", "general.architecture",
+			                                        8 /* STRING */, value.data(), value.size());
 			{
 				llmcpu_model m;
-				ok = ok && !p.empty() && !model_load(p, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr)
-					&& llmcpu_last_status() == LLMCPU_ERR_UNSUPPORTED_MODEL;
+				ok = ok && !p.empty() && !model_load(p, m, LLMCPU_WEIGHTS_Q8_0, nullptr, nullptr) &&
+				     llmcpu_last_status() == LLMCPU_ERR_UNSUPPORTED_MODEL;
 			}
 			remove_utf8(p);
 		}

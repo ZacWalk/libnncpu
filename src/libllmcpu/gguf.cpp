@@ -26,8 +26,8 @@ namespace
 	// larger almost certainly means a corrupt or hostile input. The
 	// limits are generous enough for real models (256k-vocab string
 	// arrays etc.).
-	constexpr uint64_t MAX_STRING_LEN = 1ull << 24; // 16 MiB
-	constexpr uint64_t MAX_ARRAY_LEN = 1ull << 28; // 256 M elements
+	constexpr uint64_t MAX_STRING_LEN = 1ull << 24;   // 16 MiB
+	constexpr uint64_t MAX_ARRAY_LEN = 1ull << 28;    // 256 M elements
 	constexpr uint64_t MAX_TENSOR_COUNT = 1ull << 20; // 1 M tensors
 	constexpr uint64_t MAX_KV_COUNT = 1ull << 20;
 	// Real files nest at most one level (an array of strings or numbers).
@@ -45,7 +45,7 @@ namespace
 		const uint8_t* p; // read position
 		const uint8_t* end;
 		const std::string& path;
-		int depth = 0; // arrays currently being read
+		int depth = 0;            // arrays currently being read
 		uint64_t values_left = 0; // metadata values still within budget
 		bool ok = true;
 
@@ -68,11 +68,7 @@ namespace
 			return true;
 		}
 
-		template <typename T>
-		bool read_pod(T& v)
-		{
-			return read_raw(&v, sizeof(T));
-		}
+		template <typename T> bool read_pod(T& v) { return read_raw(&v, sizeof(T)); }
 
 		bool read_string(std::string& out)
 		{
@@ -107,8 +103,7 @@ namespace
 		}
 	}
 
-	template <typename T>
-	bool read_unsigned(reader& r, gguf_value& out)
+	template <typename T> bool read_unsigned(reader& r, gguf_value& out)
 	{
 		T v = 0;
 		if (!r.read_pod(v)) return false;
@@ -116,12 +111,12 @@ namespace
 		return true;
 	}
 
-	template <typename T>
-	bool read_signed(reader& r, gguf_value& out)
+	template <typename T> bool read_signed(reader& r, gguf_value& out)
 	{
 		T v = 0;
 		if (!r.read_pod(v)) return false;
-		out.i64 = v;
+		// NOLINTNEXTLINE(bugprone-signed-char-misuse): GGUF's INT8 is a signed number; sign extension is meant
+		out.i64 = static_cast<int64_t>(v);
 		return true;
 	}
 
@@ -139,30 +134,28 @@ namespace
 		case GGUF_TYPE_UINT64: return read_unsigned<uint64_t>(r, out);
 		case GGUF_TYPE_INT64: return read_signed<int64_t>(r, out);
 		case GGUF_TYPE_FLOAT32:
-			{
-				float v = 0;
-				if (!r.read_pod(v)) return false;
-				out.f64 = v;
-				return true;
-			}
+		{
+			float v = 0;
+			if (!r.read_pod(v)) return false;
+			out.f64 = v;
+			return true;
+		}
 		case GGUF_TYPE_FLOAT64:
-			{
-				double v = 0;
-				if (!r.read_pod(v)) return false;
-				out.f64 = v;
-				return true;
-			}
+		{
+			double v = 0;
+			if (!r.read_pod(v)) return false;
+			out.f64 = v;
+			return true;
+		}
 		case GGUF_TYPE_BOOL:
-			{
-				uint8_t v = 0;
-				if (!r.read_pod(v)) return false;
-				out.u64 = (v != 0) ? 1 : 0;
-				return true;
-			}
-		case GGUF_TYPE_STRING:
-			return r.read_string(out.str);
-		default:
-			return r.fail("a metadata value has an unknown type");
+		{
+			uint8_t v = 0;
+			if (!r.read_pod(v)) return false;
+			out.u64 = (v != 0) ? 1 : 0;
+			return true;
+		}
+		case GGUF_TYPE_STRING: return r.read_string(out.str);
+		default: return r.fail("a metadata value has an unknown type");
 		}
 	}
 
@@ -172,8 +165,7 @@ namespace
 
 		uint32_t arr_type_u32 = 0;
 		uint64_t len = 0;
-		if (!r.read_pod(arr_type_u32) || !r.read_pod(len))
-			return false;
+		if (!r.read_pod(arr_type_u32) || !r.read_pod(len)) return false;
 		out.arr_type = static_cast<gguf_value_type>(arr_type_u32);
 		// Every element takes at least this many bytes of the file, so a
 		// length the rest of the file cannot hold is corrupt or hostile.
@@ -181,8 +173,7 @@ namespace
 		const uint64_t min_bytes = min_encoded_size(out.arr_type);
 		if (len > MAX_ARRAY_LEN || len > r.remaining() / min_bytes)
 			return r.fail("an array is longer than the file can hold");
-		if (len > r.values_left)
-			return r.fail("its metadata would take implausibly much memory");
+		if (len > r.values_left) return r.fail("its metadata would take implausibly much memory");
 
 		// Grow as elements are actually read rather than trusting `len`
 		// up front: each value is far larger in memory than on disk.
@@ -191,8 +182,7 @@ namespace
 		for (uint64_t i = 0; i < len; ++i)
 		{
 			gguf_value v{};
-			if (!read_value(r, out.arr_type, v))
-				return false;
+			if (!read_value(r, out.arr_type, v)) return false;
 			out.arr.push_back(std::move(v));
 		}
 		return true;
@@ -200,13 +190,11 @@ namespace
 
 	bool read_value(reader& r, const gguf_value_type type, gguf_value& out)
 	{
-		if (r.values_left == 0)
-			return r.fail("its metadata would take implausibly much memory");
+		if (r.values_left == 0) return r.fail("its metadata would take implausibly much memory");
 		--r.values_left;
 		if (type == GGUF_TYPE_ARRAY)
 		{
-			if (r.depth >= MAX_ARRAY_DEPTH)
-				return r.fail("arrays are nested too deeply");
+			if (r.depth >= MAX_ARRAY_DEPTH) return r.fail("arrays are nested too deeply");
 			++r.depth;
 			const bool ok = read_array(r, out);
 			--r.depth;
@@ -224,31 +212,27 @@ namespace
 
 		uint32_t magic = 0;
 		if (!r.read_pod(magic)) return false;
-		if (magic != GGUF_MAGIC)
-			return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "'%s' is not a GGUF file", path.c_str());
+		if (magic != GGUF_MAGIC) return llmcpu_fail(LLMCPU_ERR_BAD_FORMAT, "'%s' is not a GGUF file", path.c_str());
 
 		if (!r.read_pod(out.version)) return false;
 		if (out.version != 2 && out.version != 3)
 			return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "'%s' is GGUF version %u; llmcpu reads versions 2 and 3",
 			                   path.c_str(), out.version);
 
-		if (!r.read_pod(out.tensor_count) || !r.read_pod(out.kv_count))
-			return false;
+		if (!r.read_pod(out.tensor_count) || !r.read_pod(out.kv_count)) return false;
 		// Besides the hard caps, each KV needs at least 13 bytes (key length,
 		// value type, a 1-byte value) and each tensor descriptor 32, so counts
 		// the rest of the file cannot hold are refused before anything is sized.
-		if (out.tensor_count > MAX_TENSOR_COUNT || out.kv_count > MAX_KV_COUNT
-			|| out.kv_count * 13 + out.tensor_count * 32 > r.remaining())
+		if (out.tensor_count > MAX_TENSOR_COUNT || out.kv_count > MAX_KV_COUNT ||
+		    out.kv_count * 13 + out.tensor_count * 32 > r.remaining())
 			return r.fail("its tensor and metadata counts do not fit in the file");
 
 		out.kv.resize(out.kv_count);
 		for (auto& kv : out.kv)
 		{
 			uint32_t type_u32 = 0;
-			if (!r.read_string(kv.key) || !r.read_pod(type_u32))
-				return false;
-			if (!read_value(r, static_cast<gguf_value_type>(type_u32), kv.value))
-				return false;
+			if (!r.read_string(kv.key) || !r.read_pod(type_u32)) return false;
+			if (!read_value(r, static_cast<gguf_value_type>(type_u32), kv.value)) return false;
 		}
 
 		out.alignment = 32;
@@ -264,15 +248,12 @@ namespace
 		out.tensors.resize(out.tensor_count);
 		for (auto& t : out.tensors)
 		{
-			if (!r.read_string(t.name) || !r.read_pod(t.n_dims))
-				return false;
-			if (t.n_dims == 0 || t.n_dims > 4)
-				return r.fail("a tensor has an invalid number of dimensions");
+			if (!r.read_string(t.name) || !r.read_pod(t.n_dims)) return false;
+			if (t.n_dims == 0 || t.n_dims > 4) return r.fail("a tensor has an invalid number of dimensions");
 			t.ne[0] = t.ne[1] = t.ne[2] = t.ne[3] = 1;
 			for (uint32_t d = 0; d < t.n_dims; ++d)
 			{
-				if (!r.read_pod(t.ne[d]))
-					return false;
+				if (!r.read_pod(t.ne[d])) return false;
 			}
 			// llmcpu keeps tensor dimensions as int, and byte counts are derived
 			// from the element count, so a dimension beyond INT_MAX or a count
@@ -282,13 +263,11 @@ namespace
 			uint64_t elements = 1;
 			for (uint32_t d = 0; d < t.n_dims; ++d)
 			{
-				if (t.ne[d] > static_cast<uint64_t>(INT32_MAX) ||
-				    (t.ne[d] != 0 && elements > max_elements / t.ne[d]))
+				if (t.ne[d] > static_cast<uint64_t>(INT32_MAX) || (t.ne[d] != 0 && elements > max_elements / t.ne[d]))
 					return r.fail("a tensor has an impossible shape");
 				elements *= t.ne[d];
 			}
-			if (!r.read_pod(t.ggml_type) || !r.read_pod(t.offset))
-				return false;
+			if (!r.read_pod(t.ggml_type) || !r.read_pod(t.offset)) return false;
 		}
 
 		// Align to `alignment` past the descriptor table; that absolute
@@ -311,29 +290,30 @@ namespace
 	{
 		switch (t)
 		{
-		case 0: return {4, 1}; // F32
-		case 1: return {2, 1}; // F16
+		case 0: return {4, 1};   // F32
+		case 1: return {2, 1};   // F16
 		case 2: return {18, 32}; // Q4_0   (2 + 16)
 		case 3: return {20, 32}; // Q4_1   (2+2+16)
 		case 6: return {22, 32}; // Q5_0
 		case 7: return {24, 32}; // Q5_1
 		case 8: return {34, 32}; // Q8_0
-		case 9: return {40, 32}; // Q8_1
+		case 9:
+			return {40, 32}; // Q8_1
 		// K-quants (block size = 256 elements). Sizes match ggml's
 		// `block_q*_k` structs; Q4_K/Q5_K/Q6_K are decoded at load, the
 		// rest are used for byte accounting only.
-		case 10: return {84, 256}; // Q2_K
+		case 10: return {84, 256};  // Q2_K
 		case 11: return {110, 256}; // Q3_K
 		case 12: return {144, 256}; // Q4_K
 		case 13: return {176, 256}; // Q5_K
 		case 14: return {210, 256}; // Q6_K
 		case 15: return {292, 256}; // Q8_K
-		case 24: return {1, 1}; // I8
-		case 25: return {2, 1}; // I16
-		case 26: return {4, 1}; // I32
-		case 27: return {8, 1}; // I64
-		case 28: return {8, 1}; // F64
-		case 30: return {2, 1}; // BF16
+		case 24: return {1, 1};     // I8
+		case 25: return {2, 1};     // I16
+		case 26: return {4, 1};     // I32
+		case 27: return {8, 1};     // I64
+		case 28: return {8, 1};     // F64
+		case 30: return {2, 1};     // BF16
 		default: return {0, 0};
 		}
 	}

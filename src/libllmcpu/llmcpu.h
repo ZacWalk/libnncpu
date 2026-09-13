@@ -42,7 +42,8 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 /* ---- status and errors ------------------------------------------------- */
@@ -50,14 +51,14 @@ extern "C" {
 typedef enum llmcpu_status
 {
 	LLMCPU_OK = 0,
-	LLMCPU_ERR_INVALID_ARGUMENT = 1, /* NULL pointer, out-of-range value, ... */
-	LLMCPU_ERR_UNSUPPORTED_CPU = 2, /* the CPU or OS lacks AVX2 + FMA */
-	LLMCPU_ERR_IO = 3, /* a file could not be opened, mapped or read */
-	LLMCPU_ERR_BAD_FORMAT = 4, /* not a GGUF file, or a corrupt one */
+	LLMCPU_ERR_INVALID_ARGUMENT = 1,  /* NULL pointer, out-of-range value, ... */
+	LLMCPU_ERR_UNSUPPORTED_CPU = 2,   /* the CPU or OS lacks AVX2 + FMA */
+	LLMCPU_ERR_IO = 3,                /* a file could not be opened, mapped or read */
+	LLMCPU_ERR_BAD_FORMAT = 4,        /* not a GGUF file, or a corrupt one */
 	LLMCPU_ERR_UNSUPPORTED_MODEL = 5, /* an architecture or tensor type llmcpu cannot run */
 	LLMCPU_ERR_OUT_OF_MEMORY = 6,
 	LLMCPU_ERR_CONTEXT_FULL = 7, /* the session's context window has no room */
-	LLMCPU_ERR_CANCELLED = 8, /* stopped by a progress callback or llmcpu_session_cancel */
+	LLMCPU_ERR_CANCELLED = 8,    /* stopped by a progress callback or llmcpu_session_cancel */
 } llmcpu_status;
 
 /* A short, static description of `status`, e.g. "context full". */
@@ -113,7 +114,7 @@ typedef struct llmcpu_model llmcpu_model;
 typedef enum llmcpu_weight_format
 {
 	LLMCPU_WEIGHTS_Q8_0 = 0, /* 8-bit, ~1.06 bytes/weight; near-lossless; the default */
-	LLMCPU_WEIGHTS_Q4 = 1, /* 4-bit, ~0.63 bytes/weight; ~1.6x faster, lower quality */
+	LLMCPU_WEIGHTS_Q4 = 1,   /* 4-bit, ~0.63 bytes/weight; ~1.6x faster, lower quality */
 	LLMCPU_WEIGHTS_BF16 = 2, /* 16-bit, used in place from the file where possible */
 } llmcpu_weight_format;
 
@@ -136,7 +137,7 @@ void llmcpu_model_free(llmcpu_model* model);
 
 typedef struct llmcpu_model_info
 {
-	const char* name; /* general.name, or the file name; lives as long as the model */
+	const char* name;         /* general.name, or the file name; lives as long as the model */
 	const char* architecture; /* "gemma3", "gemma4", "llama", "qwen2", "qwen3", "qwen35", "gemma-embedding", ... */
 	llmcpu_weight_format weights;
 	int32_t n_vocab;
@@ -145,14 +146,14 @@ typedef struct llmcpu_model_info
 	int32_t n_layer;
 	int32_t n_head;
 	int32_t n_head_kv;
-	uint64_t n_params; /* weights in the file */
-	uint64_t file_bytes; /* size of the GGUF file */
+	uint64_t n_params;       /* weights in the file */
+	uint64_t file_bytes;     /* size of the GGUF file */
 	uint64_t resident_bytes; /* weight bytes decoded into RAM (not counting the file mapping) */
-	bool has_chat_template; /* llmcpu_session_chat() knows this model's turn format */
-	int32_t n_embd_out; /* text-embedding models: values per llmcpu_embed() vector; 0 for generative models */
-	bool translator; /* TranslateGemma: made for llmcpu_session_translate() */
-	int32_t n_embd_target; /* MTP drafters: the width (n_embd) of the model they draft for; else 0 */
-	bool has_thinking; /* it can reason before it answers: see llmcpu_session_params.thinking */
+	bool has_chat_template;  /* llmcpu_session_chat() knows this model's turn format */
+	int32_t n_embd_out;      /* text-embedding models: values per llmcpu_embed() vector; 0 for generative models */
+	bool translator;         /* TranslateGemma: made for llmcpu_session_translate() */
+	int32_t n_embd_target;   /* MTP drafters: the width (n_embd) of the model they draft for; else 0 */
+	bool has_thinking;       /* it can reason before it answers: see llmcpu_session_params.thinking */
 } llmcpu_model_info;
 
 /* All fields zero when `model` is NULL. */
@@ -161,7 +162,7 @@ llmcpu_model_info llmcpu_model_get_info(const llmcpu_model* model);
 /* ---- tokens -------------------------------------------------------------- */
 
 typedef int32_t llmcpu_token;
-#define LLMCPU_TOKEN_NULL ((llmcpu_token)-1)
+#define LLMCPU_TOKEN_NULL ((llmcpu_token) - 1)
 
 /* Special tokens; LLMCPU_TOKEN_NULL when the model has none. */
 llmcpu_token llmcpu_token_bos(const llmcpu_model* model);
@@ -175,8 +176,8 @@ bool llmcpu_token_is_eog(const llmcpu_model* model, llmcpu_token token);
  * `capacity` tokens to `tokens` and returns how many the text needs, so a
  * result larger than `capacity` means the buffer was too small. Returns -1
  * for invalid arguments. */
-int32_t llmcpu_tokenize(const llmcpu_model* model, const char* text, size_t length, bool add_bos,
-                        llmcpu_token* tokens, int32_t capacity);
+int32_t llmcpu_tokenize(const llmcpu_model* model, const char* text, size_t length, bool add_bos, llmcpu_token* tokens,
+                        int32_t capacity);
 
 /* The bytes `token` renders to: byte tokens become the byte, control tokens
  * become nothing. A piece may be part of a UTF-8 character, because some
@@ -204,8 +205,8 @@ typedef enum llmcpu_kv_type
 
 typedef struct llmcpu_session_params
 {
-	int32_t n_ctx; /* context window in tokens; 0 = min(4096, n_ctx_train) */
-	uint64_t seed; /* sampling seed; 0 = random */
+	int32_t n_ctx;             /* context window in tokens; 0 = min(4096, n_ctx_train) */
+	uint64_t seed;             /* sampling seed; 0 = random */
 	const char* system_prompt; /* optional, used by llmcpu_session_chat(); copied */
 
 	/* Optional speculative decoding with a multi-token-prediction (MTP)
@@ -266,9 +267,9 @@ const float* llmcpu_session_logits(llmcpu_session* session);
 typedef struct llmcpu_sampler_params
 {
 	float temperature; /* 0 = greedy: always the single most likely token */
-	int32_t top_k; /* >= 0; keep the k most likely tokens; 0 = all */
-	float top_p; /* [0, 1]; keep the fewest tokens reaching top_p; 1 = off */
-	float min_p; /* [0, 1]; drop tokens below min_p * p(most likely); 0 = off */
+	int32_t top_k;     /* >= 0; keep the k most likely tokens; 0 = all */
+	float top_p;       /* [0, 1]; keep the fewest tokens reaching top_p; 1 = off */
+	float min_p;       /* [0, 1]; drop tokens below min_p * p(most likely); 0 = off */
 } llmcpu_sampler_params;
 
 /* temperature 0.7, top_k 40, top_p 0.95, min_p 0.05 */
@@ -281,11 +282,11 @@ llmcpu_token llmcpu_session_sample(llmcpu_session* session, const llmcpu_sampler
 
 typedef enum llmcpu_stop_reason
 {
-	LLMCPU_STOP_END_OF_TURN = 0, /* the model produced an end-of-generation token */
-	LLMCPU_STOP_MAX_TOKENS = 1, /* max_tokens were generated */
+	LLMCPU_STOP_END_OF_TURN = 0,  /* the model produced an end-of-generation token */
+	LLMCPU_STOP_MAX_TOKENS = 1,   /* max_tokens were generated */
 	LLMCPU_STOP_CONTEXT_FULL = 2, /* the context window filled up */
-	LLMCPU_STOP_CALLBACK = 3, /* on_text returned false */
-	LLMCPU_STOP_CANCELLED = 4, /* llmcpu_session_cancel() was called */
+	LLMCPU_STOP_CALLBACK = 3,     /* on_text returned false */
+	LLMCPU_STOP_CANCELLED = 4,    /* llmcpu_session_cancel() was called */
 } llmcpu_stop_reason;
 
 /* Receives generated text as it is produced: valid UTF-8 in whole
@@ -314,13 +315,13 @@ llmcpu_generate_params llmcpu_generate_default_params(void);
 typedef struct llmcpu_generate_result
 {
 	llmcpu_stop_reason stop;
-	int32_t n_prompt; /* tokens run through the model before generating */
-	int32_t n_generated; /* tokens generated, not counting the end-of-turn token */
-	double prefill_ms; /* time spent on the prompt */
-	double decode_ms; /* time spent generating */
-	int32_t n_drafted; /* tokens an MTP drafter proposed (0 without one) */
+	int32_t n_prompt;         /* tokens run through the model before generating */
+	int32_t n_generated;      /* tokens generated, not counting the end-of-turn token */
+	double prefill_ms;        /* time spent on the prompt */
+	double decode_ms;         /* time spent generating */
+	int32_t n_drafted;        /* tokens an MTP drafter proposed (0 without one) */
 	int32_t n_draft_accepted; /* ...and how many of them the model kept */
-	int32_t n_thinking; /* of n_generated, the tokens of reasoning, its markers included */
+	int32_t n_thinking;       /* of n_generated, the tokens of reasoning, its markers included */
 } llmcpu_generate_result;
 
 /* Append `prompt` to the context (it may be empty when the context already
@@ -351,8 +352,8 @@ llmcpu_status llmcpu_session_generate(llmcpu_session* session, const llmcpu_toke
  * function, then continue the same turn with llmcpu_session_generate() on
  * the tokens of "response:NAME{...}<end_function_response>"; the model
  * then answers in words. Function tokens are matched whole when tokenized. */
-llmcpu_status llmcpu_session_chat(llmcpu_session* session, const char* message,
-                                  const llmcpu_generate_params* params, llmcpu_generate_result* result);
+llmcpu_status llmcpu_session_chat(llmcpu_session* session, const char* message, const llmcpu_generate_params* params,
+                                  llmcpu_generate_result* result);
 
 /* One translation turn: ask the model to translate `text` from language
  * `source` into language `target`, then generate the translation. Give

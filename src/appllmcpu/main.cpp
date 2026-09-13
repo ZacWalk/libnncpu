@@ -36,7 +36,8 @@ int main(int argc, char** argv)
 	if (!llmcpu_cpu_supported())
 	{
 		std::fputs("llmcpu: this CPU is not supported: llmcpu needs an x86-64 processor with AVX2 and FMA "
-		           "(Intel Haswell / AMD Excavator or newer).\n", stderr);
+		           "(Intel Haswell / AMD Excavator or newer).\n",
+		           stderr);
 		return 2;
 	}
 
@@ -54,12 +55,8 @@ int main(int argc, char** argv)
 
 	switch (o.mode)
 	{
-	case app_mode::help:
-		print_usage(argv[0]);
-		return 0;
-	case app_mode::version:
-		std::printf("llmcpu %s\n", llmcpu_version());
-		return 0;
+	case app_mode::help: print_usage(argv[0]); return 0;
+	case app_mode::version: std::printf("llmcpu %s\n", llmcpu_version()); return 0;
 	case app_mode::test: return run_tests();
 	case app_mode::list_models: return run_list_models();
 	case app_mode::download: return run_download(o.args.empty() ? std::string() : o.args[0], o.yes);

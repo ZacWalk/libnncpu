@@ -12,18 +12,28 @@ class jit_buffer;
 
 enum class gpr : uint8_t
 {
-	rax = 0, rcx = 1, rdx = 2, rbx = 3,
-	rsp = 4, rbp = 5, rsi = 6, rdi = 7,
-	r8 = 8, r9 = 9, r10 = 10, r11 = 11,
-	r12 = 12, r13 = 13, r14 = 14, r15 = 15,
+	rax = 0,
+	rcx = 1,
+	rdx = 2,
+	rbx = 3,
+	rsp = 4,
+	rbp = 5,
+	rsi = 6,
+	rdi = 7,
+	r8 = 8,
+	r9 = 9,
+	r10 = 10,
+	r11 = 11,
+	r12 = 12,
+	r13 = 13,
+	r14 = 14,
+	r15 = 15,
 };
 
 class x64_emitter
 {
 public:
-	explicit x64_emitter(jit_buffer& buf) : buf_(buf)
-	{
-	}
+	explicit x64_emitter(jit_buffer& buf) : buf_(buf) {}
 
 	// ---- 32-bit move / xor (low 8 GPRs only) ---------------------------
 
@@ -64,7 +74,7 @@ public:
 	// ---- Stack ---------------------------------------------------------
 
 	void push_r64(gpr r); // 50+rd  (low 8 only)
-	void pop_r64(gpr r); // 58+rd  (low 8 only)
+	void pop_r64(gpr r);  // 58+rd  (low 8 only)
 
 	// ---- ABI shim ------------------------------------------------------
 
@@ -78,9 +88,9 @@ public:
 
 	// ---- Control flow --------------------------------------------------
 
-	void jl_rel8(int8_t disp); // 7C cb
+	void jl_rel8(int8_t disp);   // 7C cb
 	void jl_rel32(int32_t disp); // 0F 8C cd
-	void ret(); // C3
+	void ret();                  // C3
 
 private:
 	jit_buffer& buf_;

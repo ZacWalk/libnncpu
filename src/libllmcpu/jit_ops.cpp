@@ -94,7 +94,7 @@ void llmcpu_build_gemv_f32(jit_buffer& buf, const uint32_t rows, const uint32_t 
 	e.push_r64(gpr::rsi);
 	e.push_r64(gpr::rdi);
 	e.mov_r64_r64_srcext_ok(gpr::rsi, gpr::r8); // rsi = y
-	e.xor_r32_r32(gpr::rdi, gpr::rdi); // row = 0
+	e.xor_r32_r32(gpr::rdi, gpr::rdi);          // row = 0
 
 	const int64_t cbpr64 = static_cast<int64_t>(cols) * 4;
 	assert(cbpr64 <= INT32_MAX && "gemv_f32: cols too large for int32 row stride");
@@ -171,7 +171,7 @@ void llmcpu_build_gemv_bf16w_f32x(jit_buffer& buf, const uint32_t rows, const ui
 	e.push_r64(gpr::rsi);
 	e.push_r64(gpr::rdi);
 	e.mov_r64_r64_srcext_ok(gpr::rsi, gpr::r8); // rsi = y
-	e.xor_r32_r32(gpr::rdi, gpr::rdi); // row = 0
+	e.xor_r32_r32(gpr::rdi, gpr::rdi);          // row = 0
 
 	const int64_t row_bytes64 = static_cast<int64_t>(cols) * 2; // BF16 row stride
 	assert(row_bytes64 <= INT32_MAX && "gemv_bf16w: cols too large for int32 row stride");
@@ -294,7 +294,7 @@ void llmcpu_build_gemv_bf16w_f32x_4row(jit_buffer& buf, const uint32_t rows, con
 	e.push_r64(gpr::rsi);
 	e.push_r64(gpr::rdi);
 	e.mov_r64_r64_srcext_ok(gpr::rsi, gpr::r8); // rsi = y
-	e.xor_r32_r32(gpr::rdi, gpr::rdi); // row_group = 0
+	e.xor_r32_r32(gpr::rdi, gpr::rdi);          // row_group = 0
 
 	const size_t row_loop = buf.size();
 
@@ -594,7 +594,10 @@ namespace
 	constexpr int k_tok = 3;
 	const gpr k_xbase[k_tok] = {gpr::rdx, gpr::r10, gpr::r11};
 
-	ymm acc(const int t, const int k) { return static_cast<ymm>(4 * t + k); }
+	ymm acc(const int t, const int k)
+	{
+		return static_cast<ymm>(4 * t + k);
+	}
 
 	void tok3_prologue(x64_emitter& e, avx2_emitter& v)
 	{

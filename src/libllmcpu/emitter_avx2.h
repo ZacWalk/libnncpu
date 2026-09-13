@@ -7,11 +7,29 @@
 
 #include <cstdint>
 
-#include "emitter_x64.h"   // for gpr enum
+#include "emitter_x64.h" // for gpr enum
 
 class jit_buffer;
 
-enum class ymm : uint8_t { y0 = 0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15 };
+enum class ymm : uint8_t
+{
+	y0 = 0,
+	y1,
+	y2,
+	y3,
+	y4,
+	y5,
+	y6,
+	y7,
+	y8,
+	y9,
+	y10,
+	y11,
+	y12,
+	y13,
+	y14,
+	y15
+};
 
 // A memory operand [base + index*(1 << scale) + disp]; index gpr::rsp
 // means none.
@@ -26,15 +44,12 @@ struct vmem
 class avx2_emitter
 {
 public:
-	explicit avx2_emitter(jit_buffer& buf) : buf_(buf)
-	{
-	}
+	explicit avx2_emitter(jit_buffer& buf) : buf_(buf) {}
 
 	// ---- raw VEX builders ----------------------------------------------
 
 	void vex2(uint8_t r, uint8_t vvvv, uint8_t l, uint8_t pp);
-	void vex3(uint8_t r, uint8_t x, uint8_t b,
-	          uint8_t map, uint8_t w, uint8_t vvvv, uint8_t l, uint8_t pp);
+	void vex3(uint8_t r, uint8_t x, uint8_t b, uint8_t map, uint8_t w, uint8_t vvvv, uint8_t l, uint8_t pp);
 
 	// ---- arithmetic / data movement ------------------------------------
 

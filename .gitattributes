@@ -1,2 +1,1 @@
-/dd.ps1 -text
-/.dd/** -text
+/dd text eol=lf

@@ -130,7 +130,10 @@ bool llmcpu_fail(const llmcpu_status status, const char* fmt, ...)
 	return false;
 }
 
-llmcpu_status llmcpu_last_status() { return t_error.status; }
+llmcpu_status llmcpu_last_status()
+{
+	return t_error.status;
+}
 
 void llmcpu_clear_error()
 {
@@ -150,7 +153,8 @@ void llmcpu_log(const llmcpu_log_level level, const char* fmt, ...)
 
 // ---- the public functions that need no model ----------------------------
 
-extern "C" {
+extern "C"
+{
 
 bool llmcpu_cpu_supported(void)
 {
@@ -158,7 +162,10 @@ bool llmcpu_cpu_supported(void)
 	return f.avx2 && f.fma;
 }
 
-const char* llmcpu_last_error(void) { return t_error.message; }
+const char* llmcpu_last_error(void)
+{
+	return t_error.message;
+}
 
 void llmcpu_set_log_callback(const llmcpu_log_callback callback, void* user)
 {
@@ -183,7 +190,10 @@ const char* llmcpu_status_string(const llmcpu_status status)
 	return "unknown status";
 }
 
-const char* llmcpu_version(void) { return LLMCPU_VERSION; }
+const char* llmcpu_version(void)
+{
+	return LLMCPU_VERSION;
+}
 
 llmcpu_model_params llmcpu_model_default_params(void)
 {
@@ -222,7 +232,7 @@ llmcpu_status llmcpu_model_load(const char* path, const llmcpu_model_params* par
 	{
 		if (model) *model = nullptr;
 		llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_CPU, "this CPU cannot run llmcpu: it needs an x86-64 processor with AVX2 "
-		            "and FMA (Intel Haswell / AMD Excavator or newer)");
+		                                        "and FMA (Intel Haswell / AMD Excavator or newer)");
 		return LLMCPU_ERR_UNSUPPORTED_CPU;
 	}
 	return llmcpu_model_load_avx(path, params, model);
@@ -233,7 +243,10 @@ void llmcpu_set_num_threads(const int n_threads)
 	if (llmcpu_cpu_supported()) llmcpu_set_num_threads_avx(n_threads);
 }
 
-int llmcpu_num_threads(void) { return llmcpu_cpu_supported() ? llmcpu_num_threads_avx() : 1; }
+int llmcpu_num_threads(void)
+{
+	return llmcpu_cpu_supported() ? llmcpu_num_threads_avx() : 1;
+}
 
 void llmcpu_perf_enable(const bool enabled)
 {

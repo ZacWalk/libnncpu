@@ -41,8 +41,7 @@ namespace
 
 	BOOL WINAPI console_event(const DWORD event)
 	{
-		if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && g_on_interrupt && g_on_interrupt())
-			return TRUE;
+		if ((event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) && g_on_interrupt && g_on_interrupt()) return TRUE;
 		restore_console_code_pages();
 		return FALSE;
 	}
@@ -63,8 +62,7 @@ namespace
 		const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
 		if (n <= 0) return {};
 		std::wstring w(static_cast<size_t>(n), L'\0');
-		if (!MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), w.data(), n))
-			return {};
+		if (!MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), w.data(), n)) return {};
 		return w;
 	}
 
@@ -74,8 +72,7 @@ namespace
 		const int n = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
 		if (n <= 0) return {};
 		std::string utf8(static_cast<size_t>(n), '\0');
-		if (!WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(len), utf8.data(), n, nullptr, nullptr))
-			return {};
+		if (!WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(len), utf8.data(), n, nullptr, nullptr)) return {};
 		return utf8;
 	}
 
@@ -100,8 +97,7 @@ namespace
 		const HMODULE winhttp = GetModuleHandleW(L"winhttp.dll");
 		DWORD flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
 		if (winhttp && code >= 12000 && code < 13000) flags |= FORMAT_MESSAGE_FROM_HMODULE;
-		const DWORD n = FormatMessageW(
-			flags, winhttp, code, 0, reinterpret_cast<wchar_t*>(&buf), 0, nullptr);
+		const DWORD n = FormatMessageW(flags, winhttp, code, 0, reinterpret_cast<wchar_t*>(&buf), 0, nullptr);
 		std::string out = (n > 0 && buf) ? to_utf8(buf, n) : std::string();
 		if (buf) LocalFree(buf);
 		while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ' || out.back() == '.'))
@@ -179,7 +175,10 @@ bool sys_is_terminal(const sys_stream stream)
 	}
 }
 
-bool sys_console_color() { return g_color; }
+bool sys_console_color()
+{
+	return g_color;
+}
 
 bool sys_read_line(std::string& line)
 {
@@ -237,12 +236,12 @@ bool sys_download(const std::string& url, const std::string& dest, const uint64_
 		return false;
 	}
 	const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
-	const std::wstring object = std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength)
-		+ std::wstring(uc.lpszExtraInfo ? uc.lpszExtraInfo : L"",
-		               uc.lpszExtraInfo ? uc.dwExtraInfoLength : 0);
+	const std::wstring object = std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) +
+	                            std::wstring(uc.lpszExtraInfo ? uc.lpszExtraInfo : L"",
+	                                         uc.lpszExtraInfo ? uc.dwExtraInfoLength : 0);
 
-	winhttp_handle session{WinHttpOpen(L"llmcpu", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-	                                   WINHTTP_NO_PROXY_BYPASS, 0)};
+	winhttp_handle session{
+		WinHttpOpen(L"llmcpu", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
 	if (!session.h)
 		session.h = WinHttpOpen(L"llmcpu", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
 		                        WINHTTP_NO_PROXY_BYPASS, 0);
@@ -253,13 +252,10 @@ bool sys_download(const std::string& url, const std::string& dest, const uint64_
 	}
 	WinHttpSetTimeouts(session.h, 0, 30000, 30000, 60000);
 	winhttp_handle connect{WinHttpConnect(session.h, host.c_str(), uc.nPort, 0)};
-	winhttp_handle request{
-		connect.h
-			? WinHttpOpenRequest(connect.h, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER,
-			                     WINHTTP_DEFAULT_ACCEPT_TYPES,
-			                     uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-			: nullptr
-	};
+	winhttp_handle request{connect.h ? WinHttpOpenRequest(connect.h, L"GET", object.c_str(), nullptr,
+	                                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+	                                                      uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+	                                 : nullptr};
 	if (!request.h)
 	{
 		error = "cannot reach " + to_utf8(host.data(), host.size()) + ": " + error_text(GetLastError());
@@ -275,8 +271,8 @@ bool sys_download(const std::string& url, const std::string& dest, const uint64_
 	uint64_t offset = file_size(wdest);
 	const std::wstring range = L"Range: bytes=" + std::to_wstring(offset) + L"-";
 	if (!WinHttpSendRequest(request.h, offset ? range.c_str() : WINHTTP_NO_ADDITIONAL_HEADERS,
-	                        offset ? static_cast<DWORD>(-1L) : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
-		|| !WinHttpReceiveResponse(request.h, nullptr))
+	                        offset ? static_cast<DWORD>(-1L) : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+	    !WinHttpReceiveResponse(request.h, nullptr))
 	{
 		error = "cannot download from " + to_utf8(host.data(), host.size()) + ": " + error_text(GetLastError());
 		return false;
@@ -300,8 +296,8 @@ bool sys_download(const std::string& url, const std::string& dest, const uint64_
 	uint64_t length = 0;
 	wchar_t len_buf[32];
 	DWORD len_size = sizeof(len_buf);
-	if (WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, len_buf,
-	                        &len_size, WINHTTP_NO_HEADER_INDEX))
+	if (WinHttpQueryHeaders(request.h, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, len_buf, &len_size,
+	                        WINHTTP_NO_HEADER_INDEX))
 		length = _wcstoui64(len_buf, nullptr, 10);
 	const uint64_t total = length ? offset + length : total_hint;
 
@@ -374,9 +370,7 @@ size_t sys_page_size()
 	{
 		SYSTEM_INFO si;
 		GetSystemInfo(&si);
-		return si.dwPageSize
-			       ? static_cast<size_t>(si.dwPageSize)
-			       : size_t{4096};
+		return si.dwPageSize ? static_cast<size_t>(si.dwPageSize) : size_t{4096};
 	}();
 	return cached;
 }
@@ -415,10 +409,8 @@ bool sys_mmap_file_ro(const char* path, sys_mmap& out)
 	out = {};
 
 	const std::wstring wpath = to_wide(path);
-	const HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-	                                 OPEN_EXISTING,
-	                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS,
-	                                 nullptr);
+	const HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+	                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
 	if (hFile == INVALID_HANDLE_VALUE)
 		return llmcpu_fail(LLMCPU_ERR_IO, "cannot open '%s': %s", path, error_text(GetLastError()).c_str());
 
@@ -479,7 +471,7 @@ void sys_munmap(sys_mmap& m)
 
 void sys_prefetch_ro(const void* base, const uint64_t bytes)
 {
-	using PFV = BOOL (WINAPI*)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+	using PFV = BOOL(WINAPI*)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
 	const HMODULE hk = GetModuleHandleW(L"kernel32.dll");
 	if (!hk) return;
 	const auto pfv = reinterpret_cast<PFV>(GetProcAddress(hk, "PrefetchVirtualMemory"));
@@ -492,8 +484,17 @@ void sys_prefetch_ro(const void* base, const uint64_t bytes)
 
 // ---- CPUID -------------------------------------------------------------
 
-void sys_cpuid(int regs[4], const int leaf) { __cpuid(regs, leaf); }
-void sys_cpuidex(int regs[4], const int leaf, const int sub) { __cpuidex(regs, leaf, sub); }
-uint64_t sys_xgetbv(const unsigned int xcr) { return _xgetbv(xcr); }
+void sys_cpuid(int regs[4], const int leaf)
+{
+	__cpuid(regs, leaf);
+}
+void sys_cpuidex(int regs[4], const int leaf, const int sub)
+{
+	__cpuidex(regs, leaf, sub);
+}
+uint64_t sys_xgetbv(const unsigned int xcr)
+{
+	return _xgetbv(xcr);
+}
 
 #endif // _WIN32

@@ -51,7 +51,7 @@ int main(int argc, char** argv)
 	int rc = 1;
 	/* What the function returned, in FunctionGemma's syntax. */
 	const char* result = "response:get_current_weather{temperature:15,weather:<escape>sunny<escape>}"
-		"<end_function_response>";
+						 "<end_function_response>";
 
 	if (argc < 3)
 	{
