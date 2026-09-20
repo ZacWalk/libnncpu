@@ -376,7 +376,7 @@ static bool gguf_value_read(gguf_in* in, uint32_t type, llmcpu_gguf_value* v)
 /* Replies with a refusal of the file: "not a valid GGUF file: <what>". */
 static dd_status gguf_refuse(dd_error* error, dd_string what)
 {
-	uint8_t text[160];
+	uint8_t text[320];
 	llmcpu_string_buf b = llmcpu_string_buf_make(dd_slice_u8_make(text, sizeof text));
 	llmcpu_string_buf_add(&b, (dd_string)DD_STR("not a valid GGUF file: "));
 	llmcpu_string_buf_add(&b, what);
@@ -502,35 +502,26 @@ static dd_status gguf_scan(dd_view_u8 file, dd_arena* arena, llmcpu_gguf* out, s
 				return gguf_refuse(error, in.what);
 			}
 		}
-		/* llmcpu keeps dimensions as 32-bit ints, and byte counts are derived from the element count, so a dimension
-		 * beyond INT32_MAX, or a count whose byte size (up to 8 bytes an element) would wrap, would let a small file
-		 * describe a huge tensor. */
-		const uint64_t max_elements = (uint64_t)INT64_MAX / 8;
-		uint64_t elements = 1;
-		for (uint32_t d = 0; d < t.n_dims; ++d)
-		{
-			if (t.ne[d] > (uint64_t)INT32_MAX || (t.ne[d] != 0 && elements > max_elements / t.ne[d]))
-			{
-				gguf_fail(&in, (dd_string)DD_STR("a tensor has an impossible shape"));
-				return gguf_refuse(error, in.what);
-			}
-			elements *= t.ne[d];
-		}
 		if (!gguf_u32(&in, &t.ggml_type) || !gguf_u64(&in, &t.offset))
 		{
 			return gguf_refuse(error, in.what);
 		}
-		/* The shape's check keeps the byte count from wrapping; the offset is the file's. A type this build does not
-		 * know has no size here, so only its offset is held to the file. */
-		const uint64_t nbytes = llmcpu_gguf_tensor_nbytes(&t);
-		if (t.offset > UINT64_MAX - nbytes)
+		/* The layout checks the type and the shape and counts the bytes exactly. The offset is the file's, and the bytes
+		 * must lie inside the file, which can be checked only once they are counted. */
+		llmcpu_gguf_layout layout = {0};
+		const dd_status shape = llmcpu_gguf_tensor_layout(&t, &layout, error);
+		if (shape != DD_OK)
+		{
+			return shape;
+		}
+		if (t.offset > UINT64_MAX - layout.bytes)
 		{
 			gguf_fail(&in, llmcpu_gguf_outside);
 			return gguf_refuse(error, in.what);
 		}
-		if (t.offset + nbytes > data_end)
+		if (t.offset + layout.bytes > data_end)
 		{
-			data_end = t.offset + nbytes;
+			data_end = t.offset + layout.bytes;
 		}
 		if (tensors != NULL)
 		{
@@ -687,25 +678,72 @@ static gguf_block gguf_block_for(uint32_t type)
 	return b;
 }
 
-uint64_t llmcpu_gguf_tensor_nelements(const llmcpu_gguf_tensor* tensor)
+/* The longest prefix of a name, at most max bytes, that ends on a character's boundary: a name cut for a message. */
+static int gguf_name_clip(dd_string name, size_t max)
 {
-	LLMCPU_CHECK(tensor != NULL && tensor->n_dims <= 4);
-	uint64_t n = 1;
-	for (uint32_t d = 0; d < tensor->n_dims; ++d)
-	{
-		n *= tensor->ne[d];
-	}
-	return n;
-}
-
-uint64_t llmcpu_gguf_tensor_nbytes(const llmcpu_gguf_tensor* tensor)
-{
-	const gguf_block b = gguf_block_for(tensor->ggml_type);
-	if (b.bytes == 0)
+	size_t n = name.len < max ? name.len : max;
+	if (name.p == NULL)
 	{
 		return 0;
 	}
-	return (llmcpu_gguf_tensor_nelements(tensor) / b.elems) * b.bytes;
+	while (n > 0 && n < name.len && (name.p[n] & 0xC0u) == 0x80u)
+	{
+		--n;
+	}
+	return (int)n;
+}
+
+dd_status llmcpu_gguf_tensor_layout(const llmcpu_gguf_tensor* tensor, llmcpu_gguf_layout* out, dd_error* error)
+{
+	LLMCPU_CHECK(tensor != NULL && out != NULL && tensor->n_dims >= 1 && tensor->n_dims <= 4);
+	const gguf_block b = gguf_block_for(tensor->ggml_type);
+	const char* name = tensor->name.p != NULL ? (const char*)tensor->name.p : "";
+	const int name_len = gguf_name_clip(tensor->name, 64);
+	/* llmcpu keeps dimensions as 32-bit ints, and byte counts are derived from the element count, so a dimension beyond
+	 * INT32_MAX, or a count whose byte size (up to 8 bytes an element) would wrap, would let a small file describe a huge
+	 * tensor. */
+	const uint64_t max_elements = (uint64_t)INT64_MAX / 8;
+	uint64_t elements = 1;
+	char text[200];
+	if (b.elems == 0)
+	{
+		uint8_t type_text[16];
+		const dd_string type_name = llmcpu_gguf_ggml_type_name(tensor->ggml_type,
+		                                                       dd_slice_u8_make(type_text, sizeof type_text));
+		(void)snprintf(text, sizeof text,
+		               "tensor '%.*s' is %.*s, which llmcpu has no block layout for, so its size cannot be counted",
+		               name_len, name, (int)type_name.len, (const char*)type_name.p);
+		return dd_fail(error, DD_MALFORMED, dd_string_cstr(text));
+	}
+	for (uint32_t d = 0; d < tensor->n_dims; ++d)
+	{
+		if (tensor->ne[d] > (uint64_t)INT32_MAX || (tensor->ne[d] != 0 && elements > max_elements / tensor->ne[d]))
+		{
+			(void)snprintf(text, sizeof text, "tensor '%.*s' has an impossible shape", name_len, name);
+			return dd_fail(error, DD_MALFORMED, dd_string_cstr(text));
+		}
+		elements *= tensor->ne[d];
+	}
+	/* A row is whole blocks, as ggml requires of a quantized row; the element count then is too, so the division below
+	 * is exact and the count is never floored. */
+	if (tensor->ne[0] % b.elems != 0)
+	{
+		(void)snprintf(text, sizeof text,
+		               "tensor '%.*s' has %" PRIu64 " elements in a row, not whole %" PRIu32 "-element blocks",
+		               name_len, name, tensor->ne[0], b.elems);
+		return dd_fail(error, DD_MALFORMED, dd_string_cstr(text));
+	}
+	const uint64_t blocks = elements / b.elems;
+	if (blocks > UINT64_MAX / b.bytes)
+	{
+		(void)snprintf(text, sizeof text, "tensor '%.*s' has an impossible shape", name_len, name);
+		return dd_fail(error, DD_MALFORMED, dd_string_cstr(text));
+	}
+	out->elements = elements;
+	out->bytes = blocks * b.bytes;
+	out->block_elems = b.elems;
+	out->block_bytes = b.bytes;
+	return DD_OK;
 }
 
 dd_view_u8 llmcpu_gguf_tensor_data(const llmcpu_gguf* g, size_t index)
@@ -727,12 +765,16 @@ dd_view_u8 llmcpu_gguf_tensor_data(const llmcpu_gguf* g, size_t index)
 		return none;
 	}
 	/* The whole payload must lie inside the file: a small offset with a huge tensor would otherwise read past it. */
-	const uint64_t nbytes = llmcpu_gguf_tensor_nbytes(&g->tensors.p[index]);
-	if (nbytes > (uint64_t)g->file.len - off)
+	llmcpu_gguf_layout layout = {0};
+	if (llmcpu_gguf_tensor_layout(&g->tensors.p[index], &layout, NULL) != DD_OK)
 	{
 		return none;
 	}
-	return dd_view_u8_make(g->file.p + off, (size_t)nbytes);
+	if (layout.bytes > (uint64_t)g->file.len - off)
+	{
+		return none;
+	}
+	return dd_view_u8_make(g->file.p + off, (size_t)layout.bytes);
 }
 
 dd_string llmcpu_gguf_ggml_type_name(uint32_t type, dd_slice_u8 scratch)

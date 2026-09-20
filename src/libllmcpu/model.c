@@ -554,10 +554,17 @@ static bool load_tensor(llmcpu_load* L, dd_string name, llmcpu_load_role r, llmc
 		return true;
 	}
 	const llmcpu_gguf_tensor* gt = &m->gguf.tensors.p[idx];
-	const uint64_t n = llmcpu_gguf_tensor_nelements(gt);
-	const uint64_t src_bytes = llmcpu_gguf_tensor_nbytes(gt);
+	llmcpu_gguf_layout lay = {0};
+	dd_error why;
+	memset(&why, 0, sizeof why);
+	if (llmcpu_gguf_tensor_layout(gt, &lay, &why) != DD_OK)
+	{
+		return load_fail(L, DD_MALFORMED, why.text);
+	}
+	const uint64_t n = lay.elements;
+	const uint64_t src_bytes = lay.bytes;
 	const uint32_t be = decode_block_elems(gt->ggml_type);
-	if (be == 0 || src_bytes == 0)
+	if (be == 0)
 	{
 		char type_buf[16];
 		const dd_slice_u8 type_scratch = dd_slice_u8_make((uint8_t*)type_buf, sizeof type_buf);
@@ -568,10 +575,10 @@ static bool load_tensor(llmcpu_load* L, dd_string name, llmcpu_load_role r, llmc
 		         clip_len(name), text_ptr(name), clip_len(type_name), text_ptr(type_name));
 		return load_fail(L, DD_UNSUPPORTED, text);
 	}
-	if (n == 0 || (n % be) != 0)
+	LLMCPU_CHECK(be == lay.block_elems); /* the index's block sizes and decode's agree on every type decoded */
+	if (n == 0)
 	{
-		snprintf(text, sizeof text, "tensor '%.*s' has %" PRIu64 " elements, not whole %" PRIu32 "-element blocks",
-		         clip_len(name), text_ptr(name), n, be);
+		snprintf(text, sizeof text, "tensor '%.*s' has no elements", clip_len(name), text_ptr(name));
 		return load_fail(L, DD_MALFORMED, text);
 	}
 	const dd_view_u8 src = llmcpu_gguf_tensor_data(&m->gguf, idx);
@@ -592,12 +599,6 @@ static bool load_tensor(llmcpu_load* L, dd_string name, llmcpu_load_role r, llmc
 	}
 	const uint64_t n_mats = stacked ? gt->ne[2] : 1;
 	const uint64_t n_per = n / n_mats;
-	if (n_per % be != 0)
-	{
-		snprintf(text, sizeof text, "tensor '%.*s' does not divide into whole-block matrices", clip_len(name),
-		         text_ptr(name));
-		return load_fail(L, DD_MALFORMED, text);
-	}
 
 	/* The split layouts need whole 32-element blocks per row, and a Q4 row no wider than the gemv's block sums hold. */
 	llmcpu_weight_format fmt = L->fmt;
@@ -650,11 +651,11 @@ static bool load_tensor(llmcpu_load* L, dd_string name, llmcpu_load_role r, llmc
 		it->src = src;
 		it->ggml_type = gt->ggml_type;
 		it->block_elems = be;
-		it->block_bytes = (size_t)(src_bytes / (n / be));
+		it->block_bytes = lay.block_bytes;
 		it->n = n_per;
 		it->n_mats = n_mats;
 		it->per_mat = per_mat;
-		it->src_per_mat = (size_t)(src_bytes / n_mats);
+		it->src_per_mat = (size_t)(n_per / be) * lay.block_bytes;
 		it->offset = align_up(L->weights_need, 16);
 		it->to_f32 = r == LLMCPU_LOAD_VECTOR;
 		L->weights_need = it->offset + total;
@@ -1750,8 +1751,15 @@ static bool load_metadata(llmcpu_load* L)
 	/* Progress is measured in the bytes of the file, and the weights count the file's parameters. */
 	for (size_t i = 0; i < m->gguf.tensors.len; ++i)
 	{
-		L->progress.total += llmcpu_gguf_tensor_nbytes(&m->gguf.tensors.p[i]);
-		m->n_params += llmcpu_gguf_tensor_nelements(&m->gguf.tensors.p[i]);
+		llmcpu_gguf_layout lay = {0};
+		dd_error why;
+		memset(&why, 0, sizeof why);
+		if (llmcpu_gguf_tensor_layout(&m->gguf.tensors.p[i], &lay, &why) != DD_OK)
+		{
+			return load_fail(L, DD_MALFORMED, why.text);
+		}
+		L->progress.total += lay.bytes;
+		m->n_params += lay.elements;
 	}
 	return true;
 }

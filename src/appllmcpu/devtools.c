@@ -59,12 +59,58 @@ static dd_string app_type_name(uint32_t type, dd_slice_u8 storage)
 
 /* ---- A GGUF file, indexed --------------------------------------------------------------------------------------- */
 
+/* Each tensor's layout, and the totals of their elements and bytes: checked once, when the file is opened, so the
+ * devtools never print a total for a file whose sizes cannot be told. */
+typedef struct app_gguf_sizes
+{
+	const llmcpu_gguf_layout* layouts; /* one per tensor, in the scratch arena */
+	uint64_t elements;
+	uint64_t bytes;
+} app_gguf_sizes;
+
 /* A GGUF file mapped and indexed in place: the index refers to the mapping, its records in the scratch arena. */
 typedef struct app_gguf_file
 {
 	sys_mapping file;
 	llmcpu_gguf index;
+	app_gguf_sizes sizes;
 } app_gguf_file;
+
+/* Sizes every tensor of g into scratch. A tensor whose layout is refused, or a total that does not fit in 64 bits, is an
+ * error: the sizes are never summed short. */
+static dd_status app_gguf_size(dd_arena* scratch, const llmcpu_gguf* g, app_gguf_sizes* out, dd_error* error)
+{
+	llmcpu_gguf_layout* layouts = NULL;
+	uint64_t elements = 0;
+	uint64_t bytes = 0;
+	if (g->tensors.len != 0)
+	{
+		layouts = (llmcpu_gguf_layout*)dd_arena_array(scratch, g->tensors.len, sizeof *layouts,
+		                                              _Alignof(llmcpu_gguf_layout));
+		if (layouts == NULL)
+		{
+			return dd_fail(error, DD_NO_MEMORY, (dd_string)DD_STR("no memory to size the tensors"));
+		}
+	}
+	for (size_t i = 0; i < g->tensors.len; ++i)
+	{
+		const dd_status status = llmcpu_gguf_tensor_layout(&g->tensors.p[i], &layouts[i], error);
+		if (status != DD_OK)
+		{
+			return status;
+		}
+		if (layouts[i].elements > UINT64_MAX - elements || layouts[i].bytes > UINT64_MAX - bytes)
+		{
+			return dd_fail(error, DD_TOO_LARGE, (dd_string)DD_STR("the tensors' sizes do not add up in 64 bits"));
+		}
+		elements += layouts[i].elements;
+		bytes += layouts[i].bytes;
+	}
+	out->layouts = layouts;
+	out->elements = elements;
+	out->bytes = bytes;
+	return DD_OK;
+}
 
 /* Maps path and indexes it, the records in a->scratch, which the caller restores once it has closed the file. False,
  * with nothing held, after reporting why. */
@@ -84,6 +130,10 @@ static bool app_gguf_open(app_state* a, dd_string path, app_gguf_file* out)
 	if (status == DD_OK)
 	{
 		status = llmcpu_gguf_parse(out->file.view, &a->scratch, &out->index, &error);
+	}
+	if (status == DD_OK)
+	{
+		status = app_gguf_size(&a->scratch, &out->index, &out->sizes, &error);
 	}
 	if (status != DD_OK)
 	{
@@ -174,11 +224,11 @@ static void app_print_value(app_ui* ui, const llmcpu_gguf_value* v)
 	}
 }
 
-static int app_gguf_info_of(app_ui* ui, const llmcpu_gguf* g)
+static int app_gguf_info_of(app_ui* ui, const app_gguf_file* f)
 {
+	const llmcpu_gguf* g = &f->index;
 	char line[256];
 	uint8_t type_storage[32];
-	uint64_t total = 0;
 	(void)snprintf(line, sizeof line,
 	               "gguf: version=%" PRIu32 ", kv=%" PRIu64 ", tensors=%" PRIu64 ", alignment=%" PRIu64
 	               ", data_offset=0x%" PRIx64 "\n",
@@ -217,7 +267,6 @@ static int app_gguf_info_of(app_ui* ui, const llmcpu_gguf* g)
 			at += n > 0 ? (size_t)n : 0;
 		}
 		(void)snprintf(shape + at, sizeof shape - at, "]");
-		total += llmcpu_gguf_tensor_nelements(t);
 		app_out_cstr(ui, "  ");
 		app_out_padded(ui, t->name, 48);
 		app_out_cstr(ui, " ");
@@ -227,7 +276,7 @@ static int app_gguf_info_of(app_ui* ui, const llmcpu_gguf* g)
 		(void)snprintf(line, sizeof line, " 0x%14" PRIx64 "\n", t->offset);
 		app_out_cstr(ui, line);
 	}
-	(void)snprintf(line, sizeof line, "\n  total elements across all tensors: %" PRIu64 "\n", total);
+	(void)snprintf(line, sizeof line, "\n  total elements across all tensors: %" PRIu64 "\n", f->sizes.elements);
 	app_out_cstr(ui, line);
 	return 0;
 }
@@ -239,7 +288,7 @@ static int app_gguf_info(app_state* a, dd_string path)
 	int rc = 1;
 	if (app_gguf_open(a, path, &f))
 	{
-		rc = app_gguf_info_of(&a->ui, &f.index);
+		rc = app_gguf_info_of(&a->ui, &f);
 		sys_unmap(&f.file);
 	}
 	dd_arena_restore(&a->scratch, mark);
@@ -285,10 +334,9 @@ static bool app_is_scalar_type(uint32_t type)
 }
 
 /* One tensor's line: its statistics, or why it has none. False when its bytes do not lie inside the file. */
-static bool app_stats_for_tensor(app_ui* ui, const llmcpu_gguf* g, size_t index)
+static bool app_stats_for_tensor(app_ui* ui, const llmcpu_gguf* g, size_t index, uint64_t n)
 {
 	const llmcpu_gguf_tensor* t = &g->tensors.p[index];
-	const uint64_t n = llmcpu_gguf_tensor_nelements(t);
 	uint8_t type_storage[32];
 	char text[160];
 	app_out_cstr(ui, "  ");
@@ -389,7 +437,7 @@ static int app_gguf_stats_of(app_ui* ui, const app_gguf_file* f, dd_string path,
 			continue;
 		}
 		/* A tensor whose bytes lie outside the file is a failed check. */
-		if (!app_stats_for_tensor(ui, g, i))
+		if (!app_stats_for_tensor(ui, g, i, f->sizes.layouts[i].elements))
 		{
 			++unreadable;
 		}
@@ -516,8 +564,9 @@ typedef struct app_pattern_tally
 
 /* A digest aimed at "would llmcpu load this, and if not, why?". It reads only the header, the metadata and the tensor
  * table. */
-static int app_inspect_of(app_state* a, const llmcpu_gguf* g, dd_string path)
+static int app_inspect_of(app_state* a, const app_gguf_file* f, dd_string path)
 {
+	const llmcpu_gguf* g = &f->index;
 	static const char* const suffixes[] = {"context_length",
 	                                       "embedding_length",
 	                                       "block_count",
@@ -581,11 +630,10 @@ static int app_inspect_of(app_state* a, const llmcpu_gguf* g, dd_string path)
 	}
 	size_t n_types = 0;
 	size_t n_patterns = 0;
-	uint64_t total_bytes = 0;
 	for (size_t i = 0; i < g->tensors.len; ++i)
 	{
 		const llmcpu_gguf_tensor* t = &g->tensors.p[i];
-		const uint64_t bytes = llmcpu_gguf_tensor_nbytes(t);
+		const uint64_t bytes = f->sizes.layouts[i].bytes;
 		size_t k = 0;
 		while (k < n_types && types[k].type != t->ggml_type)
 		{
@@ -600,7 +648,6 @@ static int app_inspect_of(app_state* a, const llmcpu_gguf* g, dd_string path)
 		}
 		types[k].count += 1;
 		types[k].bytes += bytes;
-		total_bytes += bytes;
 
 		const dd_string tensor_name = app_cut(t->name);
 		uint8_t* storage = (uint8_t*)dd_arena_alloc_uninit(&a->scratch, tensor_name.len + 1, 1);
@@ -623,7 +670,7 @@ static int app_inspect_of(app_state* a, const llmcpu_gguf* g, dd_string path)
 		}
 		patterns[p].count += 1;
 	}
-	const app_short_text total = app_format_bytes(total_bytes);
+	const app_short_text total = app_format_bytes(f->sizes.bytes);
 	(void)snprintf(text.text, sizeof text.text, "\ntensor types (%zu unique, %s total):\n", n_types, total.text);
 	app_out_cstr(ui, text.text);
 	bool types_ok = true;
@@ -664,7 +711,7 @@ static int app_inspect_model(app_state* a, dd_string path)
 	int rc = 1;
 	if (app_gguf_open(a, path, &f))
 	{
-		rc = app_inspect_of(a, &f.index, path);
+		rc = app_inspect_of(a, &f, path);
 		sys_unmap(&f.file);
 	}
 	dd_arena_restore(&a->scratch, mark);

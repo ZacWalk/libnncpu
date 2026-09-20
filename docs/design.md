@@ -240,6 +240,10 @@ them too, checks first, names the processors it needs and returns 2.
 - **Decoding**: `llmcpu_dequantize_to_f32` reads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K, and
   `encode_chunk` writes the chosen format, in chunks the dispatch shares out ([Threads](#threads)); a type it cannot
   read is `DD_UNSUPPORTED`.
+- **Sizes** are counted once, by the index: `llmcpu_gguf_tensor_layout` (gguf.h) gives a tensor's elements and bytes,
+  and the loader, the devtools and the file's own bounds check all use it. A type with no block layout in this build,
+  a first dimension that is not a whole number of the type's blocks, and a shape that overflows are `DD_MALFORMED` when
+  the file is parsed, since its bytes could not be checked against the file. Every count is exact: none is floored.
 
 ## The JIT
 

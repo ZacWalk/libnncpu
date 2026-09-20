@@ -872,6 +872,71 @@ static void test_kv_carve_refuses_small_arena(dd_test* t)
 	llmcpu_test_model_end(&m);
 }
 
+/* A tensor llmcpu has no block layout for, or a quantized row that is not whole blocks, makes the file malformed: the model
+ * is refused with DD_MALFORMED, naming the tensor, before the file's architecture is judged. */
+static void test_load_refuses_malformed_tensors(dd_test* t)
+{
+	static const uint64_t dim[] = {256};
+	static const uint64_t row[] = {33, 2};
+	llmcpu_test_model m;
+	dd_error error;
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	memset(&error, 0, sizeof error);
+	llmcpu_test_model_begin(t, &m, 1);
+	llmcpu_test_gguf_tensor_typed(&m.file, "blk.0.attn_q.weight", LLMCPU_GGML_IQ4_XS, (dd_view_u64){dim, 1}, 256);
+	DD_EXPECT_STATUS(t, DD_MALFORMED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+	DD_EXPECT(t, m.model == NULL && strstr(error.text, "blk.0.attn_q.weight") != NULL &&
+	                 strstr(error.text, "block layout") != NULL);
+	llmcpu_test_model_end(&m);
+	llmcpu_test_model_begin(t, &m, 1);
+	llmcpu_test_gguf_tensor_typed(&m.file, "token_embd.weight", LLMCPU_GGML_Q8_0, (dd_view_u64){row, 2}, 68);
+	DD_EXPECT_STATUS(t, DD_MALFORMED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+	DD_EXPECT(t, m.model == NULL && strstr(error.text, "whole") != NULL);
+	llmcpu_test_model_end(&m);
+}
+
+/* A tensor whose bytes can be counted but whose type llmcpu does not decode refuses the whole model, naming the tensor,
+ * its type and the types llmcpu reads. */
+static void test_load_refuses_undecodable_types(dd_test* t)
+{
+	static const uint32_t types[] = {LLMCPU_GGML_I8, LLMCPU_GGML_Q2_K, LLMCPU_GGML_Q3_K};
+	size_t i;
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	for (i = 0; i < sizeof types / sizeof types[0]; ++i)
+	{
+		llmcpu_test_model m;
+		dd_error error;
+		char text[16];
+		char named[32];
+		dd_string type;
+		size_t k = 0;
+		memset(&error, 0, sizeof error);
+		llmcpu_test_model_begin(t, &m, 1);
+		llmcpu_test_gguf_tiny_qwen3(&m.file, 0);
+		while (k + 1 < m.file.n_tensors &&
+		       !dd_string_eq(m.file.tensors[k].name, (dd_string)DD_STR("token_embd.weight")))
+		{
+			k += 1;
+		}
+		m.file.tensors[k].ggml_type = types[i];
+		m.file.tensors[k].ne[0] = 256; /* a whole block of every type here */
+		m.file.tensors[k].ne[1] = 1;
+		type = llmcpu_gguf_ggml_type_name(types[i], dd_slice_u8_make((uint8_t*)text, sizeof text));
+		DD_EXPECT_STATUS(t, DD_UNSUPPORTED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+		DD_EXPECT(t, m.model == NULL && strstr(error.text, "token_embd.weight") != NULL &&
+		                 strstr(error.text, "cannot decode") != NULL);
+		snprintf(named, sizeof named, " is %.*s,", (int)type.len, (const char*)type.p);
+		DD_EXPECT(t, strstr(error.text, named) != NULL);
+		llmcpu_test_model_end(&m);
+	}
+}
+
 static const dd_test_case llmcpu_model_cases[] = {
 	{"model_size_init_create", test_model_size_init_create},
 	{"model_refuse_each", test_model_refuse_each},
@@ -886,6 +951,8 @@ static const dd_test_case llmcpu_model_cases[] = {
 	{"qwen35_state_save_restore", test_qwen35_state_save_restore},
 	{"qwen35_session_rewind", test_qwen35_session_rewind},
 	{"qwen_refusals", test_qwen_refusals},
+	{"load_refuses_malformed_tensors", test_load_refuses_malformed_tensors},
+	{"load_refuses_undecodable_types", test_load_refuses_undecodable_types},
 	{"sliding_ring_matches_full", test_sliding_ring_matches_full},
 	{"attn_decode_matches_batch", test_attn_decode_matches_batch},
 	{"q4_wide_rows_load_as_q8", test_q4_wide_rows_load_as_q8},

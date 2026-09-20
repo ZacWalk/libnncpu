@@ -511,7 +511,8 @@ dd_slice_f32 llmcpu_test_gguf_tensor(llmcpu_test_gguf* g, const char* name, uint
 	return data;
 }
 
-void llmcpu_test_gguf_tensor_raw(llmcpu_test_gguf* g, const char* name, dd_view_u64 dims, size_t data_bytes)
+void llmcpu_test_gguf_tensor_typed(llmcpu_test_gguf* g, const char* name, uint32_t ggml_type, dd_view_u64 dims,
+                                   size_t data_bytes)
 {
 	llmcpu_test_tensor* tensor = gguf_new_tensor(g, name);
 	uint8_t* p;
@@ -527,11 +528,17 @@ void llmcpu_test_gguf_tensor_raw(llmcpu_test_gguf* g, const char* name, dd_view_
 		return;
 	}
 	tensor->n_dims = (uint32_t)dims.len;
+	tensor->ggml_type = ggml_type;
 	for (size_t d = 0; d < LLMCPU_MAX_DIMS; ++d)
 	{
 		tensor->ne[d] = d < dims.len ? dims.p[d] : 1;
 	}
 	tensor->data = dd_view_u8_make(p, data_bytes);
+}
+
+void llmcpu_test_gguf_tensor_raw(llmcpu_test_gguf* g, const char* name, dd_view_u64 dims, size_t data_bytes)
+{
+	llmcpu_test_gguf_tensor_typed(g, name, 0, dims, data_bytes);
 }
 
 static size_t round_up_32(size_t n)
@@ -590,7 +597,7 @@ dd_view_u8 llmcpu_test_gguf_bytes(llmcpu_test_gguf* g)
 		{
 			dd_write_u64le(&w, tensor->ne[d]);
 		}
-		dd_write_u32le(&w, 0); /* F32 */
+		dd_write_u32le(&w, tensor->ggml_type);
 		dd_write_u64le(&w, (uint64_t)data_at);
 		data_at = round_up_32(data_at + tensor->data.len);
 	}

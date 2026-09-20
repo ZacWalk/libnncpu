@@ -162,6 +162,7 @@ typedef struct llmcpu_test_tensor
 {
 	dd_string name;
 	uint32_t n_dims;
+	uint32_t ggml_type; /* the file's type code: 0, F32, unless a test says otherwise */
 	uint64_t ne[LLMCPU_MAX_DIMS];
 	dd_view_u8 data;
 } llmcpu_test_tensor;
@@ -198,6 +199,10 @@ void llmcpu_test_gguf_bools(llmcpu_test_gguf* g, const char* key, dd_view_u8 val
 dd_slice_f32 llmcpu_test_gguf_tensor(llmcpu_test_gguf* g, const char* name, uint64_t ne0, uint64_t ne1);
 /* An F32 tensor of any shape, with data_bytes of zeros as its data whatever the shape says. */
 void llmcpu_test_gguf_tensor_raw(llmcpu_test_gguf* g, const char* name, dd_view_u64 dims, size_t data_bytes);
+/* A tensor of the file's type code ggml_type, of any shape, with data_bytes of zeros as its data: a test can give a
+   file a type or a shape that the index must refuse, or a size the shape does not want. */
+void llmcpu_test_gguf_tensor_typed(llmcpu_test_gguf* g, const char* name, uint32_t ggml_type, dd_view_u64 dims,
+                                   size_t data_bytes);
 
 /* The whole file, assembled once - header, metadata, tensor descriptors, data on 32-byte boundaries - in the builder's
  * arena, 64-byte aligned, valid until llmcpu_test_gguf_end(); empty when a step failed. */

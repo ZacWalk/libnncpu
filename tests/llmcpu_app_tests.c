@@ -2167,6 +2167,54 @@ static void test_devtools_unreadable(dd_test* t)
 	test_folder_end(&f);
 }
 
+/* A file with a tensor llmcpu cannot size - a type with no block layout, or a row that is not whole blocks - is refused by
+ * every devtool that reads it: the reason goes to standard error and nothing to standard output, so no total is printed
+ * for bytes that were never counted. */
+static void test_devtools_refuses_malformed_tensors(dd_test* t)
+{
+	static const uint64_t iq_dims[] = {256};
+	static const uint64_t short_dims[] = {33, 2};
+	static const app_mode modes[] = {APP_MODE_GGUF_INFO, APP_MODE_INSPECT_MODEL, APP_MODE_GGUF_STATS};
+	static const char* const reasons[] = {"block layout", "whole 32-element blocks"};
+	test_folder f;
+	llmcpu_test_gguf files[2];
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	llmcpu_test_gguf_begin(t, &files[0]);
+	llmcpu_test_gguf_str(&files[0], "general.architecture", "llama");
+	llmcpu_test_gguf_tensor_typed(&files[0], "token_embd.weight", LLMCPU_GGML_IQ4_XS, (dd_view_u64){iq_dims, 1}, 256);
+	llmcpu_test_gguf_begin(t, &files[1]);
+	llmcpu_test_gguf_str(&files[1], "general.architecture", "llama");
+	llmcpu_test_gguf_tensor_typed(&files[1], "token_embd.weight", LLMCPU_GGML_Q8_0, (dd_view_u64){short_dims, 2}, 68);
+	if (test_folder_begin(t, &f))
+	{
+		const dd_string paths[] = {test_path(&f, "unknown-type.gguf"), test_path(&f, "short-row.gguf")};
+		const dd_view_u8 bytes[] = {llmcpu_test_gguf_bytes(&files[0]), llmcpu_test_gguf_bytes(&files[1])};
+		if (DD_EXPECT(t, bytes[0].len != 0 && bytes[1].len != 0) && test_write(t, paths[0], bytes[0]) &&
+		    test_write(t, paths[1], bytes[1]))
+		{
+			for (size_t m = 0; m < sizeof modes / sizeof modes[0]; ++m)
+			{
+				for (size_t k = 0; k < 2; ++k)
+				{
+					test_console c;
+					test_app_begin(t, &c, NULL);
+					test_mode(modes[m], paths[k], NULL);
+					DD_EXPECT_EQ_I64(t, 1, app_run_devtool(&test_app));
+					DD_EXPECT(t, test_out(&c).len == 0 && test_starts(test_err(&c), "llmcpu: error: ") &&
+					                 test_has(test_err(&c), reasons[k]));
+					test_app_end(t, &c);
+				}
+			}
+		}
+	}
+	test_folder_end(&f);
+	llmcpu_test_gguf_end(&files[1]);
+	llmcpu_test_gguf_end(&files[0]);
+}
+
 /* Runs a diagnostic mode on the model at path with rest after it, the app's state made afresh for it: the exit
  * code, with c holding what the mode wrote until test_app_end. */
 static int test_tool(dd_test* t, test_console* c, app_mode mode, dd_string path, const char* const* rest)
@@ -2483,6 +2531,7 @@ static const dd_test_case llmcpu_app_devtools_cases[] = {
 	{"gguf_stats", test_devtools_gguf_stats},
 	{"inspect_model", test_devtools_inspect_model},
 	{"unreadable", test_devtools_unreadable},
+	{"refuses_malformed_tensors", test_devtools_refuses_malformed_tensors},
 	{"tokenize", test_devtools_tokenize},
 	{"forward", test_devtools_forward},
 	{"model_info", test_devtools_model_info},

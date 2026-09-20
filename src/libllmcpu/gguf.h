@@ -10,7 +10,9 @@
  * Refusals are the reference reader's, so the same files are refused with the same reasons: a string over 16 MiB, an
  *   array longer than the rest of the file can hold, more metadata values than the file's size (or 256 MiB, for a small
  *   file) allows at 96 bytes each, arrays nested more than eight levels deep, and tensor dimensions above INT32_MAX or
- *   a byte count that could overflow. Beyond them, as llama.cpp's loader does, a file is refused when a tensor's bytes
+ *   a byte count that could overflow. Also refused are a tensor of a type this build has no block layout for, and one
+ *   whose first dimension is not a whole number of its type's blocks: its bytes could not be counted, so nothing
+ *   could be checked against the file. Beyond them, as llama.cpp's loader does, a file is refused when a tensor's bytes
  *   do not lie inside it - a download cut short - so nothing read through the index reaches past the caller's view.
  */
 
@@ -41,8 +43,8 @@ typedef enum llmcpu_gguf_type
 	LLMCPU_GGUF_TYPE_FLOAT64 = 12,
 } llmcpu_gguf_type;
 
-/* ggml's tensor types, by the codes the file uses. Codes outside this list are still read; they have no block layout
-   here. */
+/* ggml's tensor types, by the codes the file uses. A code outside this list, or one without a block layout in
+   llmcpu_gguf_tensor_layout(), is refused when the index is parsed. */
 typedef enum llmcpu_ggml_type
 {
 	LLMCPU_GGML_F32 = 0,
@@ -127,9 +129,18 @@ typedef struct llmcpu_gguf_tensor
 	dd_string name;
 	uint32_t n_dims;    /* 1 to 4 */
 	uint64_t ne[4];     /* the dimensions; those past n_dims are 1; each at most INT32_MAX */
-	uint32_t ggml_type; /* an llmcpu_ggml_type code, or another code this build does not know */
+	uint32_t ggml_type; /* an llmcpu_ggml_type code with a block layout here: the parse refuses any other */
 	uint64_t offset;    /* from the start of the tensor data block */
 } llmcpu_gguf_tensor;
+
+/* A tensor's storage, worked out from its type and shape by llmcpu_gguf_tensor_layout(). */
+typedef struct llmcpu_gguf_layout
+{
+	uint64_t elements;    /* the product of the dimensions */
+	uint64_t bytes;       /* what the elements take in the file: whole blocks, so the count is never floored */
+	uint32_t block_elems; /* elements per storage block of the tensor's type */
+	uint32_t block_bytes; /* bytes per storage block */
+} llmcpu_gguf_layout;
 
 typedef struct llmcpu_gguf_tensor_list
 {
@@ -168,11 +179,11 @@ llmcpu_gguf_value llmcpu_gguf_array_at(llmcpu_gguf_array arr, size_t index);
 /* Decodes the next element into *out; false once every element has been read. */
 bool llmcpu_gguf_cursor_next(llmcpu_gguf_cursor* cursor, llmcpu_gguf_value* out);
 
-/* The number of elements of a tensor: the product of its dimensions. */
-uint64_t llmcpu_gguf_tensor_nelements(const llmcpu_gguf_tensor* tensor);
-
-/* The storage a tensor's elements take in its ggml type, 0 for a type this build does not know. */
-uint64_t llmcpu_gguf_tensor_nbytes(const llmcpu_gguf_tensor* tensor);
+/* The layout of a tensor: the one shape check and byte count that the index, the loader and the devtools share. Refused
+   (DD_MALFORMED, with the reason in error, which may be null) for a type with no block layout here, a first dimension
+   that is not a whole number of its type's blocks, a dimension above INT32_MAX, or a shape whose element count would
+   overflow. out is written only on success. A tensor with no elements has no bytes. */
+dd_status llmcpu_gguf_tensor_layout(const llmcpu_gguf_tensor* tensor, llmcpu_gguf_layout* out, dd_error* error);
 
 /* The bytes of tensor `index` in the file: its data view has p NULL when the tensor's bytes do not lie inside the
    file. Valid as long as the file is mapped. */

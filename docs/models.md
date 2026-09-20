@@ -139,7 +139,7 @@ resident size is the memory the model needs, not a predictor of its speed.
 
 ## What does not load
 
-Each refusal is `DD_UNSUPPORTED`, with a message that says why:
+Each refusal below is `DD_UNSUPPORTED`, with a message that says why, except the last: a malformed tensor is `DD_MALFORMED`.
 
 - **Vision projectors** (`mmproj-*.gguf`, architecture `clip`): not a language model. The app's model search skips any
   file whose name holds `mmproj`.
@@ -154,6 +154,9 @@ Each refusal is `DD_UNSUPPORTED`, with a message that says why:
 - **Hadamard-rotated weights**: a file with `prism.hadamard.version`.
 - **Any other architecture**: the message names the eight llmcpu runs.
 - **A tensor type llmcpu cannot decode**: the message names the tensor, its type and the types llmcpu reads.
+- **A malformed tensor** (`DD_MALFORMED`): a type with no block layout at all (the IQ and TQ types, and the Q4_0 repacks),
+  or a quantized row that is not a whole number of its type's blocks. Its bytes cannot be counted, so the file is refused
+  as it is parsed: the loader and every `llmcpu --gguf-*` and `--inspect-model` mode say so, and print no totals.
 
 Two kinds of file load but cannot hold a conversation, and a session of one is refused: an embedding model, which the
 app gives [its own mode](llmcpu.md#using-the-app), and a Gemma 4 drafter on its own. The app's model search skips the
@@ -178,6 +181,8 @@ size of the decoded weights, and `--perf` a table of time and bandwidth for each
 - `src/libllmcpu/model.c`: `detect_arch` (the architectures, and the refusals of a projector, of Flash-Next, of Qwen's
   mixtures of experts, of Hadamard rotation, of Qwen embeddings and of other experts), `read_hparams` (the trailing
   Qwen3.5 block skipped), `load_metadata` (a Qwen drafter on its own refused) and `load_tensor` (the tensor types).
+- `src/libllmcpu/gguf.c`: `llmcpu_gguf_tensor_layout` (a tensor's types, shape and bytes, refused when malformed), which
+  `gguf_scan` runs on each tensor as the index is parsed.
 - `src/libllmcpu/session.c`: `session_prepare`, which refuses a session of an embedding model or a drafter.
 - `src/appllmcpu/devtools.c`: `app_inspect_of` (`--inspect-model`), `app_print_model_info` (`--gemma-info`) and
   `app_generate` (`--gemma-prompt`).

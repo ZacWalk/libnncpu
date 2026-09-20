@@ -1,7 +1,8 @@
 /* llmcpu_gguf_tests.c - the GGUF parser on files built in memory: an index measured and parsed into a block of exactly
  * the measured size, and the files it must refuse before they cost anything - arrays longer than the file, nesting
- * deeper than the stack, metadata past its budget, shapes whose sizes overflow, an alignment not a power of two, and
- * every file cut short. */
+ * deeper than the stack, metadata past its budget, shapes whose sizes overflow, an alignment not a power of two, tensor
+ * types with no block layout, quantized rows that are not whole blocks, and every file cut short. The layout that counts
+ * each tensor's bytes is checked on its own, as the index uses it. */
 
 #include "llmcpu_tests.h"
 
@@ -225,7 +226,9 @@ static void test_gguf_rejects_impossible_shapes(dd_test* t)
 		llmcpu_test_gguf_tensor_raw(&b, "t", (dd_view_u64){good, 2}, 32);
 		if (DD_EXPECT_OK(t, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error)))
 		{
-			DD_EXPECT(t, g.tensors.len == 1 && llmcpu_gguf_tensor_nelements(&g.tensors.p[0]) == 8);
+			llmcpu_gguf_layout layout;
+			DD_EXPECT(t, g.tensors.len == 1 && llmcpu_gguf_tensor_layout(&g.tensors.p[0], &layout, &error) == DD_OK &&
+			                 layout.elements == 8);
 		}
 		llmcpu_test_bytes_free(t, block);
 		llmcpu_test_gguf_end(&b);
@@ -346,6 +349,207 @@ static void test_gguf_rejects_data_outside_file(dd_test* t)
 	llmcpu_test_gguf_end(&b);
 }
 
+/* A tensor record for the layout alone: named "w", with the dimensions past n_dims at 1. */
+static llmcpu_gguf_tensor layout_tensor(uint32_t ggml_type, uint32_t n_dims, const uint64_t ne[4])
+{
+	llmcpu_gguf_tensor tensor;
+	memset(&tensor, 0, sizeof tensor);
+	tensor.name = dd_string_cstr("w");
+	tensor.ggml_type = ggml_type;
+	tensor.n_dims = n_dims;
+	for (uint32_t d = 0; d < 4; ++d)
+	{
+		tensor.ne[d] = d < n_dims ? ne[d] : 1;
+	}
+	return tensor;
+}
+
+/* The layout counts each type's storage in whole blocks, as ggml stores them, so every count is exact: a row of whole
+ * blocks, a tensor with no elements, and each type llmcpu sizes. */
+static void test_gguf_layout_counts_whole_blocks(dd_test* t)
+{
+	static const struct
+	{
+		uint32_t ggml_type;
+		uint32_t n_dims;
+		uint64_t ne[4];
+		uint64_t elements;
+		uint64_t bytes;
+		uint32_t block_elems;
+		uint32_t block_bytes;
+	} cases[] = {
+		{LLMCPU_GGML_F32, 2, {4, 2, 0, 0}, 8, 32, 1, 4},
+		{LLMCPU_GGML_F16, 1, {5, 0, 0, 0}, 5, 10, 1, 2},
+		{LLMCPU_GGML_F64, 1, {3, 0, 0, 0}, 3, 24, 1, 8},
+		{LLMCPU_GGML_Q4_0, 1, {32, 0, 0, 0}, 32, 18, 32, 18},
+		{LLMCPU_GGML_Q8_0, 2, {64, 3, 0, 0}, 192, 204, 32, 34},
+		{LLMCPU_GGML_Q6_K, 3, {256, 1, 2, 0}, 512, 420, 256, 210},
+		{LLMCPU_GGML_Q4_K, 2, {512, 2, 0, 0}, 1024, 576, 256, 144},
+		{LLMCPU_GGML_Q8_0, 1, {0, 0, 0, 0}, 0, 0, 32, 34},
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+	{
+		const llmcpu_gguf_tensor tensor = layout_tensor(cases[i].ggml_type, cases[i].n_dims, cases[i].ne);
+		llmcpu_gguf_layout layout;
+		dd_error error;
+		memset(&layout, 0, sizeof layout);
+		memset(&error, 0, sizeof error);
+		if (DD_EXPECT_OK(t, llmcpu_gguf_tensor_layout(&tensor, &layout, &error)))
+		{
+			DD_EXPECT(t, layout.elements == cases[i].elements && layout.bytes == cases[i].bytes &&
+			                 layout.block_elems == cases[i].block_elems && layout.block_bytes == cases[i].block_bytes);
+		}
+	}
+}
+
+/* A layout refuses what it cannot count, and leaves its output as it was: a type with no block layout in this build,
+ * a row that is not whole blocks (a floored count would give such a tensor too few bytes, or none), and a shape llmcpu
+ * cannot hold. */
+static void test_gguf_layout_refuses_uncountable(dd_test* t)
+{
+	static const struct
+	{
+		uint32_t ggml_type;
+		uint32_t n_dims;
+		uint64_t ne[4];
+		const char* reason;
+	} cases[] = {
+		{LLMCPU_GGML_IQ2_XXS, 1, {256, 0, 0, 0}, "block layout"},
+		{LLMCPU_GGML_Q4_0_8_8, 1, {32, 0, 0, 0}, "block layout"},
+		{LLMCPU_GGML_TQ2_0, 2, {256, 2, 0, 0}, "block layout"},
+		{36, 1, {32, 0, 0, 0}, "block layout"},
+		{UINT32_C(0xFFFF), 1, {32, 0, 0, 0}, "block layout"},
+		{LLMCPU_GGML_Q8_0, 2, {33, 2, 0, 0}, "whole"},
+		{LLMCPU_GGML_Q8_0, 1, {16, 0, 0, 0}, "whole"},
+		{LLMCPU_GGML_Q6_K, 2, {128, 2, 0, 0}, "whole"},
+		{LLMCPU_GGML_Q4_K, 1, {255, 0, 0, 0}, "whole"},
+		{LLMCPU_GGML_F32, 1, {UINT64_C(1) << 31, 0, 0, 0}, "impossible shape"},
+		{LLMCPU_GGML_F32,
+	     4,
+	     {UINT64_C(1) << 30, UINT64_C(1) << 30, UINT64_C(1) << 30, UINT64_C(1) << 30},
+	     "impossible shape"},
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+	{
+		const llmcpu_gguf_tensor tensor = layout_tensor(cases[i].ggml_type, cases[i].n_dims, cases[i].ne);
+		llmcpu_gguf_layout layout;
+		llmcpu_gguf_layout before;
+		dd_error error;
+		memset(&layout, 0xEE, sizeof layout);
+		memcpy(&before, &layout, sizeof layout);
+		memset(&error, 0, sizeof error);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, llmcpu_gguf_tensor_layout(&tensor, &layout, &error));
+		DD_EXPECT(t, error.status == DD_MALFORMED && strstr(error.text, cases[i].reason) != NULL);
+		DD_EXPECT(t, memcmp(&layout, &before, sizeof layout) == 0);
+	}
+}
+
+/* A file whose tensor has a type this build has no block layout for is refused when its index is parsed, as malformed:
+ * its bytes could not be counted, so nothing could be checked against the file, and the loader never sees it. */
+static void test_gguf_rejects_unknown_tensor_type(dd_test* t)
+{
+	static const uint32_t codes[] =
+		{LLMCPU_GGML_IQ2_XXS, LLMCPU_GGML_IQ4_XS, LLMCPU_GGML_Q4_0_8_8, LLMCPU_GGML_TQ2_0, 36, UINT32_C(0xFFFF)};
+	static const uint64_t dims[] = {256};
+	for (size_t i = 0; i < sizeof codes / sizeof codes[0]; ++i)
+	{
+		llmcpu_test_gguf b;
+		llmcpu_gguf g;
+		dd_slice_u8 block;
+		dd_error error;
+		memset(&g, 0, sizeof g);
+		memset(&error, 0, sizeof error);
+		llmcpu_test_gguf_begin(t, &b);
+		llmcpu_test_gguf_tensor_typed(&b, "w", codes[i], (dd_view_u64){dims, 1}, 256);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error));
+		DD_EXPECT(t, error.status == DD_MALFORMED && g.tensors.len == 0 && strstr(error.text, "block layout") != NULL);
+		llmcpu_test_bytes_free(t, block);
+		llmcpu_test_gguf_end(&b);
+	}
+}
+
+/* A quantized row must be whole blocks, as ggml requires. A row a block short is refused even when the file holds the
+ * bytes a floored count would give it (68 for Q8_0's [33, 2]); the same type with whole rows, [32, 2], parses, and its
+ * data is the bytes its blocks take. */
+static void test_gguf_rejects_rows_that_are_not_whole_blocks(dd_test* t)
+{
+	static const uint64_t short_row[] = {33, 2};
+	static const uint64_t short_q6[] = {128, 2};
+	static const uint64_t whole_row[] = {32, 2};
+	static const struct
+	{
+		uint32_t ggml_type;
+		dd_view_u64 dims;
+		size_t data_bytes;
+	} bad[] = {
+		{LLMCPU_GGML_Q8_0, {short_row, 2}, 68},
+		{LLMCPU_GGML_Q6_K, {short_q6, 2}, 210},
+	};
+	for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+	{
+		llmcpu_test_gguf b;
+		llmcpu_gguf g;
+		dd_slice_u8 block;
+		dd_error error;
+		memset(&g, 0, sizeof g);
+		memset(&error, 0, sizeof error);
+		llmcpu_test_gguf_begin(t, &b);
+		llmcpu_test_gguf_tensor_typed(&b, "w", bad[i].ggml_type, bad[i].dims, bad[i].data_bytes);
+		DD_EXPECT_STATUS(t, DD_MALFORMED, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error));
+		DD_EXPECT(t, error.status == DD_MALFORMED && g.tensors.len == 0 && strstr(error.text, "whole") != NULL);
+		llmcpu_test_bytes_free(t, block);
+		llmcpu_test_gguf_end(&b);
+	}
+	{
+		const size_t want = 2 * 34; /* two rows of one Q8_0 block each */
+		llmcpu_test_gguf b;
+		llmcpu_gguf g;
+		dd_slice_u8 block;
+		dd_error error;
+		memset(&g, 0, sizeof g);
+		memset(&error, 0, sizeof error);
+		llmcpu_test_gguf_begin(t, &b);
+		llmcpu_test_gguf_tensor_typed(&b, "w", LLMCPU_GGML_Q8_0, (dd_view_u64){whole_row, 2}, want);
+		if (DD_EXPECT_OK(t, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error)) &&
+		    DD_EXPECT(t, g.tensors.len == 1 && g.tensors.p[0].ggml_type == LLMCPU_GGML_Q8_0))
+		{
+			DD_EXPECT(t, llmcpu_gguf_tensor_data(&g, 0).len == want);
+		}
+		llmcpu_test_bytes_free(t, block);
+		llmcpu_test_gguf_end(&b);
+	}
+}
+
+/* A quantized tensor's bytes are the blocks its shape wants: a file that holds one byte fewer is refused as cut short,
+ * and the same tensor with all its bytes parses. */
+static void test_gguf_rejects_quantized_data_past_end(dd_test* t)
+{
+	static const uint64_t dims[] = {64, 2}; /* Q8_0: two rows of two 34-byte blocks */
+	const size_t want = 2 * 2 * 34;
+	for (size_t i = 0; i < 2; ++i)
+	{
+		llmcpu_test_gguf b;
+		llmcpu_gguf g;
+		dd_slice_u8 block;
+		dd_error error;
+		memset(&g, 0, sizeof g);
+		memset(&error, 0, sizeof error);
+		llmcpu_test_gguf_begin(t, &b);
+		llmcpu_test_gguf_tensor_typed(&b, "w", LLMCPU_GGML_Q8_0, (dd_view_u64){dims, 2}, want - (i == 0 ? 1 : 0));
+		if (i == 0)
+		{
+			DD_EXPECT_STATUS(t, DD_MALFORMED, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error));
+			DD_EXPECT(t, strstr(error.text, "outside the file") != NULL && g.tensors.len == 0);
+		}
+		else if (DD_EXPECT_OK(t, parse_gguf(t, llmcpu_test_gguf_bytes(&b), &block, &g, &error)))
+		{
+			DD_EXPECT(t, g.tensors.len == 1 && llmcpu_gguf_tensor_data(&g, 0).len == want);
+		}
+		llmcpu_test_bytes_free(t, block);
+		llmcpu_test_gguf_end(&b);
+	}
+}
+
 static const dd_test_case llmcpu_gguf_cases[] = {
 	{"gguf_parse_in_memory", test_gguf_parse_in_memory},
 	{"gguf_rejects_oversized_array", test_gguf_rejects_oversized_array},
@@ -354,6 +558,11 @@ static const dd_test_case llmcpu_gguf_cases[] = {
 	{"gguf_rejects_impossible_shapes", test_gguf_rejects_impossible_shapes},
 	{"gguf_rejects_every_truncation", test_gguf_rejects_every_truncation},
 	{"gguf_rejects_data_outside_file", test_gguf_rejects_data_outside_file},
+	{"gguf_layout_counts_whole_blocks", test_gguf_layout_counts_whole_blocks},
+	{"gguf_layout_refuses_uncountable", test_gguf_layout_refuses_uncountable},
+	{"gguf_rejects_unknown_tensor_type", test_gguf_rejects_unknown_tensor_type},
+	{"gguf_rejects_rows_that_are_not_whole_blocks", test_gguf_rejects_rows_that_are_not_whole_blocks},
+	{"gguf_rejects_quantized_data_past_end", test_gguf_rejects_quantized_data_past_end},
 };
 
 const dd_test_suite llmcpu_gguf_suite = {"llmcpu_gguf", llmcpu_gguf_cases,
