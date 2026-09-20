@@ -1,125 +1,94 @@
-// llmcpu app — the command-line app's view of the OS: console, UTF-8 arguments
-// and input, Ctrl-C, and HTTP downloads. platform.cpp forwards to libllmcpu's
-// sys.h, where the native code lives. Plain filesystem work uses
-// std::filesystem through the UTF-8 helpers at the bottom of this header.
+/* platform.h - the app's view of the system beyond the console, on libdesktop's sys: Ctrl-C, paths as the system
+ * spells them, the files the app checks, maps and replaces, and the environment. native.h holds the little sys does not
+ * provide. */
 
-#pragma once
+#ifndef APP_PLATFORM_H
+#define APP_PLATFORM_H
 
-#include <atomic>
-#include <cstdint>
-#include <filesystem>
-#include <string>
-#include <vector>
+#include "dd.h"
+#include "libdesktop/sys/mapping.h"
+#include "libdesktop/sys/transfer.h"
+#include "llmcpu.h"
+#include "ui.h"
 
-// UTF-8 console output (Windows code pages, restored at exit) and ANSI
-// colour where the terminal supports it.
-void platform_init_console();
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-// No modal dialogs on asserts in debug builds (Windows); no-op on Linux.
-void platform_init_crash_handlers();
-
-// Replace argv with the arguments spelled in UTF-8, the encoding every
-// path and string in llmcpu uses. Windows hands main() the ANSI code page,
-// which mangles a prompt or a model path outside it. No-op on Linux.
-void platform_utf8_args(int& argc, char**& argv);
-
-bool platform_stdin_is_terminal();
-bool platform_stdout_is_terminal();
-bool platform_stderr_is_terminal();
-
-// True when platform_init_console() found a terminal that understands ANSI
-// colour sequences.
-bool platform_color();
-
-// Read one line of UTF-8 from stdin, without the line ending. False at end
-// of input (Ctrl-D, Ctrl-Z, a closed pipe). On a Windows console this reads
-// UTF-16 and converts, so non-ASCII input survives.
-bool platform_read_line(std::string& line);
-
-// The user's home directory (USERPROFILE / HOME), or "".
-std::string platform_home_dir();
-
-// ---- Ctrl-C -------------------------------------------------------------
-//
-// Ctrl-C normally ends the process. While an interrupt_scope is alive it
-// instead sets platform_interrupted() and calls the scope's hook (from a
-// signal handler or a console thread, so the hook must be async-safe, e.g.
-// llmcpu_session_cancel). A second Ctrl-C in the same scope ends the process.
-
-using interrupt_hook = void (*)(void* user);
-
-// Install the Ctrl-C handler. Call once, early.
-void platform_install_interrupt_handler();
-
-namespace platform_detail
+/* ---- Ctrl-C --------------------------------------------------------------------------------------------------------
+ *
+ * Ctrl-C normally ends the process. While a scope is open it instead marks the scope interrupted, cancels the session
+ * the scope names, if any, and requests the scope's cancel, which a download watches. The handler runs in a signal
+ * handler or on a console thread, so every field is read and written atomically. A second Ctrl-C in one scope ends the
+ * process. */
+typedef struct app_interrupt
 {
-	inline std::atomic<interrupt_hook> hook{nullptr};
-	inline std::atomic<void*> hook_user{nullptr};
-	inline std::atomic<int> scopes{0};
-	inline std::atomic<int> interrupts{0};
+	uint32_t scopes;    /* scopes open */
+	uint32_t count;     /* Ctrl-C presses since the last scope opened */
+	uint32_t in_flight; /* presses the handler is taking now */
+	uintptr_t session;  /* the llmcpu_session the open scope cancels; 0 for none */
+	sys_cancel cancel;  /* requested by the first press in a scope */
+} app_interrupt;
 
-	// Called by the OS handler. True when a scope handled the interrupt;
-	// false means "end the process as usual".
-	inline bool on_interrupt()
-	{
-		if (scopes.load() == 0) return false;
-		if (interrupts.fetch_add(1) > 0) return false;
-		if (const interrupt_hook h = hook.load()) h(hook_user.load());
-		return true;
-	}
-}
+/* Opens a scope that cancels session, which may be null, on Ctrl-C. */
+void app_interrupt_begin(app_interrupt* in, llmcpu_session* session);
+/* Closes the scope, waiting out a press in flight: once it returns, the scope's session may be destroyed. */
+void app_interrupt_end(app_interrupt* in);
+/* Whether Ctrl-C was pressed in the scope open now, or in the last one. */
+bool app_interrupted(const app_interrupt* in);
+/* What the handler does with a press: true when an open scope took it, false to let the process end. */
+bool app_interrupt_raise(app_interrupt* in);
 
-struct interrupt_scope
+/* ---- Paths ------------------------------------------------------------------------------------------------------- */
+
+enum
 {
-	explicit interrupt_scope(const interrupt_hook hook = nullptr, void* user = nullptr)
-	{
-		platform_detail::interrupts = 0;
-		platform_detail::hook_user = user;
-		platform_detail::hook = hook;
-		++platform_detail::scopes;
-	}
-
-	~interrupt_scope()
-	{
-		--platform_detail::scopes;
-		platform_detail::hook = nullptr;
-	}
-
-	interrupt_scope(const interrupt_scope&) = delete;
-	interrupt_scope& operator=(const interrupt_scope&) = delete;
+	APP_PATH_BYTES = 4096 /* the longest path the app keeps, its terminator included */
 };
 
-// True once Ctrl-C was pressed during the current (or last) scope.
-inline bool platform_interrupted()
+/* A path kept by the app, UTF-8 and NUL-terminated. */
+typedef struct app_path
 {
-	return platform_detail::interrupts.load() > 0;
-}
+	size_t len;
+	uint8_t text[APP_PATH_BYTES];
+} app_path;
 
-// ---- downloads ------------------------------------------------------------
+dd_string app_path_text(const app_path* path);
+/* Copies text into path; false, with path emptied, when it is too long. text may lie in path. */
+bool app_path_set(app_path* path, dd_string text);
 
-// Bytes received so far and the expected total (0 when unknown). Return
-// false to stop the download.
-using download_progress = bool (*)(uint64_t done, uint64_t total, void* user);
+/* folder and name joined by the system's separator - name alone when folder is empty, and no second separator when
+ * folder ends in one - NUL-terminated, in arena. */
+dd_status app_path_join(dd_string folder, dd_string name, dd_arena* arena, dd_string* out);
+/* path from the current folder when it is relative, as std::filesystem::absolute makes it; path itself when it is
+ * absolute or the current folder cannot be read. In arena. */
+dd_status app_path_absolute(dd_string path, dd_arena* arena, dd_string* out);
+/* path with home written as "~" where path lies inside it; path itself otherwise, or when arena refuses. */
+dd_string app_path_tidy(dd_string home, dd_string path, dd_arena* arena);
 
-// Fetch `url` into the file `dest`, following redirects. If `dest` already
-// holds a partial download it is resumed where the server allows. `total`
-// is the size to expect when the server does not say. Windows uses WinHTTP;
-// Linux runs curl, or wget when curl is missing. On failure fills `error`.
-bool platform_download(const std::string& url, const std::string& dest, uint64_t total, download_progress progress,
-                       void* user, std::string& error);
+/* The user's home folder (the profile on Windows, $HOME on POSIX) into out; empty when there is none. */
+void app_home_folder(app_path* out);
 
-// Atomically move `source` over `destination` on the same volume.
-bool platform_replace_file(const std::string& source, const std::string& destination, std::string& error);
+/* ---- Files ------------------------------------------------------------------------------------------------------- */
 
-// ---- UTF-8 paths ------------------------------------------------------------
+/* The length of the file at path, a link followed; 0 when it cannot be opened, or is a folder. */
+uint64_t app_file_size(dd_string path);
+/* Whether path names a file, or a link to one. */
+bool app_is_file(dd_string path);
+/* Whether path names a folder, or a link to one. */
+bool app_is_folder(dd_string path);
+/* Whether the file at path begins with GGUF's magic. */
+bool app_is_gguf(dd_string path);
 
-inline std::filesystem::path u8_path(const std::string& s)
-{
-	return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
+/* Maps the whole file at path read-only and closes it: the mapping lives until sys_unmap. An empty file is refused. On
+ * failure *out is zeroed and why says what happened, with the path. */
+dd_status app_map_file(dd_string path, sys_mapping* out, app_message* why);
 
-inline std::string path_u8(const std::filesystem::path& p)
-{
-	const std::u8string u = p.u8string();
-	return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
+/* Moves source over destination, replacing it in one step; they must be on one volume. On failure error, which may be
+ * null, holds the system's words. */
+dd_status app_replace_file(dd_string source, dd_string destination, dd_error* error);
+
+/* Whether the environment variable is set, even to nothing. */
+bool app_env_is_set(dd_string name);
+
+#endif

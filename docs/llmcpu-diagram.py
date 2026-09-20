@@ -281,7 +281,7 @@ def legend(c: Canvas, b: Box) -> None:
     c.rounded(sample, 8, fill=KERNEL.strong)
     c.badge(sample.right - 9, sample.cy, "AVX2", KERNEL.strong, WHITE)
     y = b.y + 11
-    for line in c.wrap("compiled for AVX2 + FMA. Unmarked code (the app, baseline.cpp and sys_*.cpp) runs on "
+    for line in c.wrap("compiled for AVX2 + FMA. Unmarked code (the app, baseline.c, cpuid_*.c, atomic_*.c) runs on "
                        "any x86-64 CPU, so the CPU check always runs first.", "regular", 16.5,
                        b.right - sample.right - 34, "legend"):
         c.text(sample.right + 16, y, line, "regular", 16.5, TEXT)
@@ -308,14 +308,14 @@ def main() -> int:
                                                 ("src/appllmcpu", "mono", 15, MUTED)])
     app = [Box(x, 166, w, 164) for x, w in grid(x0, x1, 6, 16)]
     for b, (title, lines) in zip(app, [
-        ("main.cpp · cli.cpp", ["checks the CPU first", "parses the options", "runs the chosen mode"]),
-        ("chat.cpp · embed.cpp", ["the REPL, -p, --translate;", "embeddings: similarities,",
-                                  "or a JSON vector a line"]),
-        ("models.cpp", ["finds models and their MTP", "drafters; downloads them",
-                        ("model_catalog.def", "mono")]),
-        ("devtools.cpp", ["--gguf-info, --inspect-*,", "--gemma-*, --perplexity", "reads model internals"]),
-        ("tests.cpp", ["llmcpu --test: 63 tests of", "the JIT, kernels, GGUF,", "tokenizer; no model files"]),
-        ("ui.cpp · platform.cpp", ["progress bars, prompts", "Ctrl-C scopes", "native calls via sys.h"]),
+        ("main.c · cli.c", ["checks the CPU first", "parses the options", "runs the chosen mode"]),
+        ("chat.c · embed.c", ["the REPL, -p, --translate;", "embeddings: similarities,",
+                              "or a JSON vector a line"]),
+        ("models.c · download.c", ["finds models and MTP drafters", "resumes staged downloads",
+                                   "checks pinned SHA-256"]),
+        ("devtools.c", ["--gguf-info, --inspect-*,", "--gemma-*, --perplexity", "reads model internals"]),
+        ("app.c", ["the state: one static", "struct; every block from", "sys's heap, through it"]),
+        ("ui.c · platform.c", ["progress bars, prompts", "Ctrl-C scopes", "via sys and native.h"]),
     ]):
         c.card(b, title, lines, APP, avx2=False)
 
@@ -325,13 +325,13 @@ def main() -> int:
     c.rounded(api, 14, fill=API.strong)
     c.text(api.x + 22, api.y + 11, "llmcpu.h", "monobold", 27, WHITE)
     c.text(api.x + 22 + c.width("llmcpu.h", "monobold", 27) + 16, api.y + 16,
-           "the public, plain-C API: the only installed header", "semibold", 21, "#e0e7ff")
-    c.text(api.x + 22, api.y + 50, "llmcpu_model_load · llmcpu_session_create · eval · sample · generate · chat · "
-                                   "translate · cancel · llmcpu_embed · llmcpu_last_error", "mono", 16, "#c7d2fe")
+           "the public C API, over the vendored dd.h", "semibold", 21, "#e0e7ff")
+    c.text(api.x + 22, api.y + 50, "llmcpu_model_size/init/create · llmcpu_session_create · chat · translate · "
+                                   "generate · cancel · llmcpu_embed", "mono", 16, "#c7d2fe")
     c.text(api.right - 22, api.y + 18, "also for your programs:", "regular", 17, "#c7d2fe", anchor="ra")
     c.text(api.right - 22, api.y + 50, "find_package(llmcpu) → llmcpu::llmcpu · examples/*.c", "mono", 16, WHITE,
            anchor="ra")
-    for i in (0, 1, 3, 4):  # main, chat, devtools and tests use the API
+    for i in (0, 1, 3, 4):  # main, chat, devtools and the state use the API
         c.arrow([(app[i].cx, app[i].bottom + 1), (app[i].cx, api.y - 1)])
 
     # ---- libllmcpu: engine ------------------------------------------------------
@@ -342,31 +342,31 @@ def main() -> int:
     top = [Box(x, 465, w, 168) for x, w in cols]
     low = [Box(x, 657, w, 174) for x, w in cols]
     for b, (title, lines, avx2) in zip(top, [
-        ("baseline.cpp", ["built without AVX, so it runs", "on any x86-64 CPU: the CPU", "check before model loading;",
-                          "errors, logging, defaults"], False),
-        ("llmcpu.cpp", ["the C API for models and", "sessions: argument checks,", "handle ownership; no C++",
-                     "exception crosses the API"], True),
-        ("session.cpp", ["context, K/V and recurrent state,", "put back on cancel; the sampler;",
-                         "chat templates; MTP draft and", "verify; whole-character UTF-8"], True),
-        ("tokenizer.cpp", ["SentencePiece, byte-level BPE", "and Gemma 4's BPE; user-defined",
-                           "tokens kept whole; the turn", "format from the vocabulary"], True),
+        ("baseline.c · llmcpu_base.c", ["built without AVX: it runs on", "any x86-64 CPU, with the CPU",
+                                        "check, the defaults and the", "profile's report; the trap"], False),
+        ("llmcpu.c", ["the API's glue: argument checks,", "size/init/create/destroy, the",
+                      "model description; no compute"], True),
+        ("session.c", ["context, K/V and recurrent state,", "put back on cancel; the sampler;",
+                       "chat templates; MTP draft and", "verify; whole-character UTF-8"], True),
+        ("tokenizer.c", ["SentencePiece, byte-level BPE", "and Gemma 4's BPE; user-defined",
+                         "tokens kept whole; the turn", "format from the vocabulary"], True),
     ]):
         c.card(b, title, lines, ENGINE, avx2)
     for b, (title, lines) in zip(low, [
-        ("gguf.cpp", ["GGUF v2 / v3, parsed in place", "from the memory map; every", "length checked, metadata",
-                      "memory budgeted"]),
-        ("model.cpp · load", ["gemma3 · gemma4 · llama · qwen,", "EmbeddingGemma, MTP drafters;",
-                              "decodes weights in parallel", "into Q8_0, Q4_S or BF16"]),
-        ("model.cpp · forward", ["embed → layers → norm → lm_head,", "or pool (embeddings); one",
-                                 "layer_forward for decode, prefill,", "MoE, Gated DeltaNet, drafters"]),
-        ("runtime.cpp", ["dtype table, tensor sizes,", "timers and the --perf", "phase profiler"]),
+        ("gguf.c", ["GGUF v2 / v3, parsed in place", "over the caller's file view;",
+                    "every length checked, metadata", "memory budgeted"]),
+        ("model.c · load", ["gemma3 · gemma4 · llama · qwen,", "EmbeddingGemma, MTP drafters;",
+                            "decodes weights in parallel", "into its block (Q8_0, Q4_S)"]),
+        ("model_forward.c", ["embed → layers → norm → lm_head,", "or pool (embeddings); one",
+                             "layer_forward for decode, prefill,", "MoE, Gated DeltaNet, drafters"]),
+        ("runtime.c", ["dtype table, tensor sizes,", "timers and the --perf", "phase profiler"]),
     ]):
         c.card(b, title, lines, ENGINE, avx2=True)
-    for col in (0, 1):  # llmcpu.h is implemented by baseline.cpp and llmcpu.cpp
+    for col in (0, 1):  # llmcpu.h is implemented by baseline.c and llmcpu.c
         c.arrow([(top[col].cx, api.bottom + 1), (top[col].cx, top[col].y - 1)])
     for a, b in zip(top, top[1:]):
         c.arrow([(a.right + 5, a.cy), (b.x - 5, b.cy)])
-    for col in (1, 2):  # llmcpu.cpp loads models; session.cpp runs them
+    for col in (1, 2):  # llmcpu.c loads models; session.c runs them
         c.arrow([(top[col].cx, top[col].bottom + 1), (low[col].cx, low[col].y - 1)])
     c.arrow([(low[1].x - 5, low[1].cy), (low[0].right + 5, low[0].cy)])
 
@@ -376,33 +376,34 @@ def main() -> int:
                                                    ("src/libllmcpu", "mono", 15, MUTED)])
     ker = [Box(x, 878, w, 168) for x, w in grid(x0, x1, 5, 56)]
     for b, (title, lines) in zip(ker, [
-        ("nn_ops.cpp", ["SIMD norms, softmax, RoPE,", "GELU, SiLU, softcap;", "gemv dispatch; a worker",
-                        "pool that sleeps when idle"]),
-        ("jit_kernel.cpp", ["kernel cache keyed by", "(op, dtype, shape): JIT", "once, then reuse the",
-                            "function pointer"]),
-        ("jit_ops.cpp", ["gemv builders for BF16,", "Q8_0 and Q4_S weights;", "the shape is baked in;",
-                         "4 FMA accumulators"]),
-        ("emitter_*.cpp", ["x64: REX, ModR/M, SIB", "AVX2 and FMA: VEX", "Win64 ABI + SysV shuffle",
-                           "vzeroupper before ret"]),
-        ("jit_buffer.cpp", ["W^X code pages: written", "read/write, then sealed", "read/execute for good"]),
+        ("nn_ops*.c", ["gemv dispatch, the split", "over the dd_dispatch;", "blocked attention; SIMD",
+                       "norms, softmax, GELU, RoPE"]),
+        ("jit_kernel.c", ["kernel table: one entry", "per kernel; pointers go to", "each weight, filled once"]),
+        ("jit_ops.c", ["gemv builders for BF16,", "Q8_0 and Q4_S weights;", "the shape is baked in;",
+                       "4 FMA accumulators"]),
+        ("emitter_*.c", ["x64: REX, ModR/M, SIB", "AVX2 and FMA: VEX", "Win64 ABI + SysV shuffle",
+                         "vzeroupper before ret"]),
+        ("jit_buffer.c", ["one region per model:", "written, then sealed", "read/execute, once"]),
     ]):
         c.card(b, title, lines, KERNEL, avx2=True)
     for a, b, label in zip(ker, ker[1:], ("gemv", "miss", "emit", "bytes")):
         c.arrow([(a.right + 5, a.cy + 10), (b.x - 5, b.cy + 10)])
         c.tag((a.right + b.x) / 2, a.cy - 14, label, KERNEL.tint)
-    trunk = 854  # model.cpp (load and forward) -> nn_ops.cpp, in the gap between the bands
+    trunk = 854  # model.c and model_forward.c -> nn_ops.c, in the gap between the bands
     c.line([(low[1].cx, low[1].bottom + 1), (low[1].cx, trunk)])
     c.arrow([(low[2].cx, low[2].bottom + 1), (low[2].cx, trunk), (ker[0].cx, trunk), (ker[0].cx, ker[0].y - 1)])
 
-    # ---- the OS layer -------------------------------------------------------------
-    c.band(Box(left, 1077, x1 - left, 96), OS, [("OS", "bold", 27, OS.strong), ("sys.h", "mono", 16, TEXT)])
-    oss = [Box(x, 1091, w, 68) for x, w in grid(x0, x1, 2, 16)]
-    c.tab_card(oss[0], "sys_win.cpp", ["VirtualAlloc / VirtualProtect · file mapping · CPUID",
-                                       "console code pages · UTF-8 argv · WinHTTP · MoveFileEx"], OS)
-    c.tab_card(oss[1], "sys_linux.cpp", ["mmap / mprotect · file mapping · CPUID · SIGINT",
-                                         "terminal · curl or wget downloads · rename"], OS)
-    c.arrow([(ker[4].cx, ker[4].bottom + 1), (ker[4].cx, oss[1].y - 1)])
-    channel = (x1 + side.x) / 2  # the app's console and downloads go straight to sys.h
+    # ---- the host and the OS layer ------------------------------------------------
+    c.band(Box(left, 1077, x1 - left, 96), OS, [("host", "bold", 27, OS.strong),
+                                                ("app · sys+web+native", "mono", 15, TEXT)])
+    oss = [Box(x, 1091, w, 68) for x, w in grid(x0, x1, 2, 56)]
+    c.tab_card(oss[0], "host.c", ["llmcpu_host: sys's pages, sealed read-exec;",
+                                  "the clock; sys's pool as the dd_dispatch"], OS)
+    c.tab_card(oss[1], "native_*.c · web", ["downloads: libdesktop's web · argv: sys, UTF-8",
+                                            "ANSI colour · debug-build crash reports"], OS)
+    c.arrow([(ker[4].cx, ker[4].bottom + 1), (ker[4].cx, 1069), (oss[0].cx, 1069), (oss[0].cx, oss[0].y - 1)])
+    c.arrow([(oss[0].right + 1, oss[0].cy), (oss[1].x - 1, oss[0].cy)])
+    channel = (x1 + side.x) / 2  # platform.c calls sys and the native files directly, not through the host
     c.arrow([(app[5].right + 1, app[5].cy), (channel, app[5].cy), (channel, oss[1].cy),
              (oss[1].right + 1, oss[1].cy)])
 
@@ -433,7 +434,7 @@ def main() -> int:
         "One layer_forward for decode, prefill, embeddings and drafters.",
         "Every gemv keeps 4 independent FMA accumulators.",
         "Emitted code runs vzeroupper before every ret.",
-        "No computation graph: model.cpp calls the kernels directly.",
+        "No computation graph: model_forward.c calls the kernels directly.",
         "MTP drafting changes the speed, never the output.",
         "Weights are decoded once, at load, straight into their final layout.",
         "The per-token path allocates nothing.",
@@ -442,11 +443,11 @@ def main() -> int:
     platforms = Box(side.x, 852, side.w, 321)
     c.bullets(platforms, c.panel(platforms, "Platforms"), [
         "Windows x64 with MSVC v143+; Linux x64 with g++ 10+ or clang 12+, WSL2 included.",
-        "C++23, CMake and Ninja; dd build and dd test on Windows and Linux.",
+        "C17 libraries and app; CMake and Ninja; dd build and dd test on Windows and Linux.",
         "x86-64 with AVX2 and FMA; AVX-512 is never used.",
         "No third-party code: no JIT library, ML framework or BLAS.",
-        "One app binary, llmcpu (llmcpu-d in Debug), built into exe/; libllmcpu is a static library.",
-        "CI builds Debug and Release on both and runs llmcpu --test.",
+        "libllmcpu is a static library; the llmcpu app is on libdesktop's sys and web.",
+        "CI builds Debug and Release on both and runs the C test suites.",
     ])
 
     # ---- how a model runs ------------------------------------------------------------
@@ -455,11 +456,11 @@ def main() -> int:
     c.text(left + c.width("How a model runs", "bold", 30) + 18, 1210,
            "colours match the layers above", "regular", 19, MUTED)
 
-    flow(c, 1252, "Load", "llmcpu_model_load()", "", [
-        (OS, "map the file", ["sys.h: mmap or", "MapViewOfFile"]),
-        (ENGINE, "parse in place", ["gguf.cpp: header, metadata", "and tensor table, no copies"]),
-        (ENGINE, "check the model", ["model.cpp: architecture,", "hparams, every tensor shape"]),
-        (KERNEL, "decode the weights", ["16384-element chunks on all", "threads → Q8_0, Q4_S or BF16"]),
+    flow(c, 1252, "Load", "llmcpu_model_create()", "", [
+        (OS, "map the file", ["the program maps the GGUF", "and passes its bytes in"]),
+        (ENGINE, "parse in place", ["gguf.c: header, metadata", "and tensor table, no copies"]),
+        (ENGINE, "check the model", ["model.c: architecture,", "hparams, every tensor shape"]),
+        (KERNEL, "decode the weights", ["16384-element chunks over the", "dispatch → the model's block"]),
         (ENGINE, "build the vocabulary", ["tokenizer, special tokens", "and the chat format"]),
         (API, "llmcpu_model", ["immutable; shared by any", "number of sessions"]),
     ])
@@ -489,7 +490,7 @@ def main() -> int:
     ], gap=30)
     y = 1624
     for line in c.wrap("JIT gemv: machine code specialised to the matrix shape; large ones split their rows across "
-                       "the worker pool. Decode streams every weight once per token, so memory bandwidth sets "
+                       "the program's threads. Decode streams every weight once per token, so memory bandwidth sets "
                        "its speed; prefill reuses each weight for 16 tokens and is compute-bound.",
                        "regular", 17, W - 60, "footnote"):
         c.text(left, y, line, "regular", 17, MUTED)

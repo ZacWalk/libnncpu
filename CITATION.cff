@@ -9,14 +9,15 @@ authors:
     website: "https://github.com/ZacWalk"
 repository-code: "https://github.com/ZacWalk/libnncpu"
 abstract: >-
-  libnncpu holds two libraries for AI on an ordinary CPU, in C++23 behind
-  plain-C APIs and with no dependencies. llmcpu runs large language models -
+  libnncpu holds two libraries for AI on an ordinary CPU, in C17 on the shared
+  dd.h and with no dependencies. llmcpu runs large language models -
   Gemma, Llama and Qwen, from GGUF files - on x86-64 processors with AVX2 and
   FMA, through matrix kernels it JIT-compiles for each shape, with a
   command-line app for chat, translation and embeddings. mlp is a multilayer
   perceptron in binary32, trained by gradient descent with momentum or by Adam,
-  that gives the same bits from every compiler on every platform and keeps its
-  optimiser's state in its checkpoints.
+  with bit-reproducible ReLU and linear networks across supported builds.
+  Sigmoid and tanh depend on the platform's math library. Checkpoints retain
+  the optimiser's state.
 keywords:
   - "large language models"
   - "LLM inference"
@@ -27,5 +28,5 @@ keywords:
   - "multilayer perceptron"
   - "Adam"
   - "reproducibility"
-  - "C++23"
+  - "C17"
 license: MIT

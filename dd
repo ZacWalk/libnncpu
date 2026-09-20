@@ -19,6 +19,7 @@ Commands:
   test          Build and run CTest for Debug and Release
   test-debug    Build and run CTest for Debug
   test-release  Build and run CTest for Release
+  asan          Build isolated sanitizer Debug and run CTest
   run           Build Release and run llmcpu (its arguments follow: ./dd run -m NAME)
   download      Build Release and download a model: llmcpu --download [NAME] [-y]
   example       Fetch Fashion-MNIST into data/ and train the mlp example on it (its arguments follow)
@@ -54,6 +55,7 @@ case "$cmd" in
     test)         test_cfg debug "$@" && test_cfg release "$@" ;;
     test-debug)   test_cfg debug "$@" ;;
     test-release) test_cfg release "$@" ;;
+    asan)         test_cfg asan "$@" ;;
     run)          build_cfg release && exec ./exe/llmcpu "$@" ;;
     download)     build_cfg release && exec ./exe/llmcpu --download "$@" ;;
     example)      python3 tools/fetch_fashion_mnist.py && build_cfg release && exec ./build/x64-linux/release/fashion_mnist "$@" ;;

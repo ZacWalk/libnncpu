@@ -11,6 +11,7 @@
       "hidden": true,
       "generator": "Ninja",
       "cacheVariables": {
+        "LIBNNCPU_APPS": "ON",
         "LLMCPU_BUILD_EXAMPLES": "ON",
         "MLP_BUILD_EXAMPLE": "ON"
       }
@@ -62,6 +63,15 @@
       }
     },
     {
+      "name": "windows-asan",
+      "inherits": "windows",
+      "binaryDir": "${sourceDir}/build/x64-windows/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "LIBNNCPU_SANITIZE": "ON"
+      }
+    },
+    {
       "name": "linux-debug",
       "displayName": "Debug (x64 Linux)",
       "inherits": "linux",
@@ -78,9 +88,20 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "linux-asan",
+      "inherits": "linux",
+      "binaryDir": "${sourceDir}/build/x64-linux/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "LIBNNCPU_SANITIZE": "ON"
+      }
     }
   ],
   "buildPresets": [
+    { "name": "windows-asan", "configurePreset": "windows-asan" },
+    { "name": "linux-asan", "configurePreset": "linux-asan" },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug",
@@ -115,6 +136,18 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "windows-asan",
+      "configurePreset": "windows-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "linux-asan",
+      "configurePreset": "linux-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
     {
       "name": "windows-debug",
       "configurePreset": "windows-debug",

@@ -1,133 +1,135 @@
 # llmcpu
 
-llmcpu runs large language models (LLMs), the AI models behind today's
-chatbots, on a computer's ordinary processor: Gemma, Llama and Qwen models
-from GGUF files, with no graphics card, cloud account or Python. It is
-`libllmcpu`, a static library with a plain-C API
-([llmcpu.h](../src/libllmcpu/llmcpu.h)) to embed in your own programs, and
-`llmcpu`, the command-line app built on it, which chats, translates and turns
-text into embeddings, offline. This is the guide to using both;
-[design.md](design.md) is how they work inside and [models.md](models.md)
-what each model measures.
+llmcpu runs large language models on a computer's ordinary processor: Gemma, Llama and Qwen models from GGUF files,
+with no graphics card, cloud account or Python. It is `libllmcpu`, a static library with a plain-C API
+([llmcpu.h](../src/libllmcpu/llmcpu.h)) to build into your own programs, and `llmcpu`, the command-line app on it, which
+chats, translates and turns text into embeddings, offline. This is the guide to using both; [design.md](design.md) is
+how they work inside, and [models.md](models.md) what loads and how fast it runs.
 
 ## Requirements
 
-- **CPU:** x86-64 with AVX2 and FMA: Intel Haswell (4th-generation Core, 2013)
-  or newer, or AMD Excavator / any Ryzen. Some Pentium, Celeron and Atom chips
-  lack AVX2; llmcpu checks at startup and tells you. ARM (including Apple
-  silicon) is not supported, and no GPU is used.
-- **OS:** 64-bit Windows 10 or 11, or 64-bit Linux (WSL2 works).
-- **Memory:** under 1 GB for the small models, up to 16–24 GB for the largest;
-  see [choosing a model](#choosing-a-model).
-- **To build on Windows:** Visual Studio 2022 or later (any edition, or its
-  Build Tools) with the *Desktop development with C++* workload, CMake 3.21+
-  and Ninja (Visual Studio's *C++ CMake tools* component provides both).
-  `dd.ps1` runs on Windows PowerShell 5.1 or PowerShell 7 and finds Visual
-  Studio itself.
-- **To build on Linux:** GCC 11 or later, CMake 3.21+ and Ninja, plus `curl`
-  or `wget` for model downloads.
+- **CPU**: x86-64 with AVX2, FMA and F16C, under an operating system that saves the AVX registers: Intel Haswell or
+  AMD Excavator, or newer. llmcpu checks at startup and says so when the CPU falls short. It uses no GPU, and does not
+  run on ARM.
+- **OS**: 64-bit Windows or Linux.
+- **Memory**: under 1 GB for the small models, and about 16 GB with `--q4` for the largest; see
+  [choosing a model](#choosing-a-model).
+- **To build on Windows**: Visual Studio with its x64 C compiler (the component
+  `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`), CMake 3.21 or later and Ninja. `dd.ps1` finds Visual Studio
+  itself ([the wrappers](../../dd/docs/build.md#the-wrappers)).
+- **To build on Linux**: GCC, CMake 3.21 or later and Ninja, and for the app libdesktop's development packages: Pango,
+  fontconfig, FreeType, the X11 and Wayland headers, libcurl and the rest of the list in `.github/workflows/ci.yml`.
+- **Dependency**: the app builds libdesktop's `sys` and `web` layers (`libdesktop::sys`, `libdesktop::web`) from the
+  sibling checkout `../libdesktop` when there is one, else from the commit `cmake/dd-dependencies.json` pins
+  ([dependencies](../../dd/docs/build.md#dependencies)). That commit predates both targets, so without a compatible
+  sibling the app's configure stops with an error. `-DLIBNNCPU_APPS=OFF` builds without it; the libraries have no
+  dependencies.
 
 ## Choosing a model
 
-Pass any of these names to `-m` (llmcpu offers to download it if needed), or
-download one with `llmcpu --download NAME`:
+Pass one of these names to `-m`, and llmcpu offers to download it if it is missing, or download one with
+`llmcpu --download NAME`. Without `-m`, llmcpu uses the one model it finds, lets you choose when it finds several, and
+offers this list when it finds none. Model discovery accepts links to regular model files but does not descend into
+linked subfolders.
 
-| name | download | default: RAM, speed | `--q4`: RAM, speed | notes |
+| Name | Download | RAM | `--q4` RAM | Notes |
 | --- | --- | --- | --- | --- |
-| `gemma-3-270m-q8` | 0.3 GB | 0.3 GB, 97 tok/s | 0.2 GB, 159 tok/s | tiny; fine for simple tasks |
-| `gemma-3-1b-q6k` | 1.0 GB | 1.0 GB, 28 tok/s | 0.6 GB, 45 tok/s | **start here**: small, quick, capable |
-| `llama-3.2-1b-q6k` | 1.0 GB | 1.2 GB, 23 tok/s | 0.7 GB, 38 tok/s | Meta's small model |
-| `qwen3.5-0.8b-q8` | 0.8 GB | 0.7 GB, 35 tok/s | 0.4 GB, 52 tok/s | Qwen's small hybrid model |
-| `gemma-4-e2b-q4km` | 3.1 GB | 4.6 GB, 13 tok/s | 2.7 GB, 21 tok/s | much smarter; faster still with its drafter |
-| `gemma-3-4b-q4km` | 2.5 GB | 3.8 GB, 7.6 tok/s | 2.3 GB, 12 tok/s | |
-| `qwen3-4b-2507-q4km` | 2.5 GB | 4.0 GB, 6.9 tok/s | 2.3 GB, 11 tok/s | |
-| `qwen3.5-4b-q4km` | 2.7 GB | 4.2 GB, 6.0 tok/s | 2.5 GB, 10 tok/s | |
-| `gemma-4-e4b-q4km` | 5.0 GB | 7.4 GB, 6.1 tok/s | 4.3 GB, 9.9 tok/s | |
-| `gemma-4-26b-a4b-q4km` | 16.8 GB | ~27 GB | 14.7 GB, 9.2 tok/s | mixture of experts: a 26B model at 4B speed; use `--q4` |
-| `qwen3.8-27b-q4km` | 19.0 GB | 27 GB, 1.1 tok/s | 16 GB, 1.8 tok/s | the strongest here, and slow; use `--q4` |
-| `translategemma-4b-q4km` | 2.5 GB | 3.8 GB, 7.6 tok/s | 2.3 GB, 12 tok/s | translation: `--translate en:de` |
-| `functiongemma-270m-q8` | 0.3 GB | 0.3 GB, 102 tok/s | 0.2 GB, 165 tok/s | function calling ([examples/function_call.c](../examples/function_call.c)) |
-| `embeddinggemma-300m-q8` | 0.3 GB | 0.3 GB | | text embeddings, texts up to 2K tokens |
-| `embeddinggemma-2-q8` | 0.3 GB | 0.3 GB | | text embeddings, texts up to 8K tokens |
-| `mtp-gemma-4-e2b-q8`, `mtp-gemma-4-e4b-q8`, `mtp-gemma-4-26b-a4b-q8` | 0.1–0.5 GB | | | drafters, fetched with `--download` rather than run: the Gemma 4 model of the same name then replies 1.2–2× faster, with the same text |
+| `gemma-3-270m-q8` | 0.3 GB | 0.3 GB | 0.2 GB | tiny; fine for simple tasks |
+| `gemma-3-1b-q6k` | 1.0 GB | 1.0 GB | 0.6 GB | **start here**: small and quick; the download list's default |
+| `gemma-3-1b-bf16` | 2.0 GB | 1.0 GB | 0.6 GB | the same model's 16-bit source weights, for `--bf16` |
+| `llama-3.2-1b-q6k` | 1.0 GB | 1.2 GB | 0.7 GB | Meta's small model |
+| `qwen3.5-0.8b-q8` | 0.8 GB | 0.7 GB | 0.4 GB | Qwen's small hybrid (Gated DeltaNet) model |
+| `gemma-4-e2b-q4km` | 3.1 GB | 4.6 GB | 2.7 GB | much smarter; faster still with its drafter |
+| `gemma-3-4b-q4km` | 2.5 GB | 3.8 GB | 2.3 GB | |
+| `qwen3-4b-2507-q4km` | 2.5 GB | 4.0 GB | 2.3 GB | an all-attention Qwen that answers without thinking |
+| `qwen3.5-4b-q4km` | 2.7 GB | 4.2 GB | 2.5 GB | |
+| `gemma-4-e4b-q4km` | 5.0 GB | 7.4 GB | 4.3 GB | |
+| `gemma-4-26b-a4b-q4km` | 16.8 GB | about 25 GB | 14.7 GB | mixture of experts: a 26B model at 4B speed; use `--q4` |
+| `qwen3.8-27b-q4km` | 19.0 GB | 27 GB | 16 GB | the strongest here, and slow; use `--q4` |
+| `translategemma-4b-q4km` | 2.5 GB | 3.8 GB | 2.3 GB | translates between 55 languages: `--translate en:de` |
+| `functiongemma-270m-q8` | 0.3 GB | 0.3 GB | 0.2 GB | function calls ([function_call.c](../examples/function_call.c)) |
+| `embeddinggemma-300m-q8` | 0.3 GB | 0.3 GB | | text embeddings, of texts up to 2K tokens |
+| `embeddinggemma-2-q8` | 0.3 GB | 0.3 GB | | text embeddings, of texts up to 8K tokens |
 
-- **Speed** is the reply speed measured on a Ryzen 9 5900XT with dual-channel
-  DDR4-2400. Generating a token reads every weight once, so speed follows
-  your memory bandwidth more than your core count.
-- **RAM** is the weights as llmcpu holds them. llmcpu re-encodes the weights when it
-  loads them, to 8-bit by default, so a 4-bit download takes about 1.5× its
-  file size in RAM. `--q4` keeps it near the file size and is about 1.6×
-  faster, at some cost in quality.
-- **The conversation's K/V cache** comes on top of the RAM figure, and `-v`
-  prints its size. At the default 4096-token context it is, for example,
-  about 33 MB for Gemma 3 1B and Gemma 4 E2B, 128 MB for Llama 3.2 1B,
-  225 MB for Gemma 3 4B and 576 MB for Qwen3 4B. It grows with `-c`, apart
-  from Gemma's sliding-window layers and Qwen 3.5's recurrent layers, which
-  stay the same size.
-- **Other GGUF files** of a supported architecture work too: pass the path to
-  `-m`. That covers Gemma 3 and 4 (with FunctionGemma, TranslateGemma and
-  EmbeddingGemma 1 and 2), Llama 3, and Qwen2, Qwen2.5, Qwen3 and Qwen 3.5,
-  3.6 and 3.8. The common Q4_K_M, Q6_K, Q8_0, F16 and BF16 files load;
-  IQ-quantised and Q2_K/Q3_K files do not. `llmcpu --inspect-model FILE` tells
-  you whether a file will load.
-- llmcpu looks for models in `./models`, `~/.lmstudio/models` (so LM Studio's
-  downloads are found) and `~/models`. Downloads go to `./models` when that
-  directory exists, and to `~/models` otherwise.
-
-[models.md](models.md) has the full measurements.
+- **Speed**: [models.md](models.md#measured-speed) has each model's measured speeds, and
+  [getting the best speed](#getting-the-best-speed) what sets them.
+- **RAM** is the weights as llmcpu holds them. It re-encodes them while it loads, to 8 bits by default, so a 4-bit
+  download takes about 1.5 times its file size; `--q4` keeps them near the file size and is about 1.6 times faster, at
+  some cost in quality ([weights](design.md#weights)).
+- **The conversation's K/V cache** comes on top, and `-v` prints its size. At the default 4096-token context it is
+  about 33 MB for Gemma 3 1B and Gemma 4 E2B, 128 MB for Llama 3.2 1B, 225 MB for Gemma 3 4B and 576 MB for Qwen3 4B.
+  It grows with `-c`, apart from Gemma's sliding-window layers and Qwen 3.5's recurrent layers, which stay the same
+  size.
+- **Drafters**: `mtp-gemma-4-e2b-q8`, `mtp-gemma-4-e4b-q8` and `mtp-gemma-4-26b-a4b-q8` (0.1 to 0.5 GB) are downloaded
+  by name, not run. With one beside it or in a model folder, the Gemma 4 model it is made for replies faster, with
+  the same text. The list leaves them out, and llmcpu names the right one when a Gemma 4 model loads without it.
+- **Other GGUF files** of a supported architecture work too: pass the path to `-m`. [models.md](models.md#what-loads)
+  says what loads, and `llmcpu --inspect-model FILE` whether a file will.
+- **Where models are**: llmcpu looks in `./models`, `~/.lmstudio/models` and `~/models`. Downloads go to `./models`
+  when that folder exists, else to `~/models`. Each catalogue URL pins a publisher revision; a download is written
+  beside its file as `.part`, checked for its size, SHA-256 and GGUF signature, and renamed onto the file. Run the same
+  command again to resume one that stopped. A catalogue name given to `-m` checks a downloaded copy the same way; a
+  path is used as it is.
 
 ## Using the app
+
+`.\dd.ps1 run` (`./dd run` on Linux) builds Release and runs the app with the arguments that follow, and
+`.\dd.ps1 download NAME` fetches a model. The app is `exe\llmcpu.exe` (`./exe/llmcpu` on Linux), and `llmcpu-d` in a
+Debug build.
 
 ```powershell
 .\exe\llmcpu.exe                                       # choose a model found on disk (or download one), then chat
 .\exe\llmcpu.exe -m gemma-4-e2b-q4km                   # a catalogue name; offers to download it if needed
 .\exe\llmcpu.exe -m D:\models\some-model-Q4_K_M.gguf   # or any GGUF file
 .\exe\llmcpu.exe -m qwen3.5-4b-q4km -p "Write a haiku about memory bandwidth"   # one reply, to stdout
-.\exe\llmcpu.exe -m gemma-4-e4b-q4km --think -c 16384     # reason before answering: better at code and maths
+.\exe\llmcpu.exe -m gemma-4-e4b-q4km --think -c 16384  # reason before answering
 .\exe\llmcpu.exe -m translategemma-4b-q4km --translate en:de -p "Good morning!"
 .\exe\llmcpu.exe -m embeddinggemma-300m-q8             # type sentences, see how alike they are
 Get-Content docs.txt | .\exe\llmcpu.exe -m embeddinggemma-300m-q8 --task document > vectors.jsonl
 ```
 
-On Linux the binary is `./exe/llmcpu`; everything else is the same.
-
-In the chat, Ctrl-C stops a reply. `/reset` starts a new conversation,
-`/translate en:de` translates each message instead of answering it
-(`/translate off` to chat again), `/help` lists the commands and `/exit` quits.
-An embedding model gets its own mode instead: typed lines are compared with
-the ones before, and piped lines print one JSON vector each.
+In the chat, Ctrl-C stops a reply. `/reset` (or `/clear`) starts a new conversation, `/translate en:de` translates each
+message instead of answering it (`/translate off` to chat again), `/help` lists the commands, and `/exit` quits, as do
+Ctrl-D and, on Windows, Ctrl-Z then Enter. A conversation that fills its context starts afresh, and llmcpu says so. An
+embedding model gets its own mode instead: typed lines are compared with the ones before, and piped lines, or
+`-p TEXT`, print one JSON array of values a line.
 
 The options you are most likely to want (`--help` lists them all):
 
-| option | what it does |
+| Option | What it does |
 | --- | --- |
 | `-m FILE\|NAME` | the model: a `.gguf` path, or a name from the table above |
 | `-p TEXT` | answer one message, print the reply to stdout and exit |
 | `-sys TEXT` | instructions for the model, given before the first message |
 | `-c N` | the context window in tokens (default: up to 4096) |
-| `-n N` | the most tokens per reply (default: until the reply ends) |
-| `--temp X`, `-s N` | sampling temperature (default 0.7; 0 always picks the likeliest token), and a seed for repeatable replies |
-| `--q4`, `--bf16` | 4-bit weights (less RAM, faster, lower quality), or 16-bit weights (more RAM, slower) |
-| `--kv-f32` | keep the K/V cache in F32 rather than BF16, at twice the memory |
-| `--think` | let the model reason before it answers (Gemma 4; Qwen 3, 3.5, 3.6, 3.8). It is better at hard problems but writes many more tokens; the reasoning shows dimmed on stderr and takes up context, so a larger `-c` helps |
+| `-n N` | the most tokens a reply, reasoning included (default: until the reply ends) |
+| `--temp X`, `-s N` | the sampling temperature (default 0.7; 0 always picks the likeliest token), and a seed |
+| `--q4`, `--bf16` | 4-bit weights (less RAM, faster, lower quality), or 16-bit ones (more RAM, slower) |
+| `--kv-f32` | the K/V cache in F32 rather than BF16, at twice the memory |
+| `--think` | let the model reason before it answers |
 | `-t N` | worker threads (default: `$LLMCPU_THREADS`, else up to 8) |
-| `--no-draft` | don't use a Gemma 4 drafter (`--draft FILE` picks one explicitly) |
-| `--perf`, `-v` | a timing breakdown after each reply; what the library is doing |
-| `--download [NAME]`, `--list-models` | download a model; list the models llmcpu can see |
+| `--no-draft`, `--draft FILE` | no Gemma 4 drafter, or this one |
+| `--perf`, `-v` | a timing table after each reply; the library's notes |
+| `--download [NAME]`, `--list-models` | download a model; list the models llmcpu finds |
 | `-y` | download without asking |
 
-For looking inside models there are `--inspect-model`, `--inspect-all`,
-`--gguf-info`, `--gguf-stats`, `--gemma-info`, `--gemma-probe`,
-`--gemma-forward`, `--gemma-tokenize`, `--gemma-prompt`, `--gemma-gen` and
-`--perplexity`; `--help` gives their arguments.
+`--think` works with the models that have a thinking mode: Gemma 4, and the Qwen models whose chat template has a
+thinking switch. With another, llmcpu says it changes nothing, and a model made to always reason reasons without it. A
+thinking model is better at hard problems but writes many more tokens: the reasoning shows dimmed on stderr and stays
+in the context, so a larger `-c` helps.
+
+For looking inside models there are `--inspect-model`, `--inspect-all`, `--gguf-info`, `--gguf-stats`, `--gemma-info`,
+`--gemma-probe`, `--gemma-forward`, `--gemma-tokenize`, `--gemma-prompt`, `--gemma-gen` and `--perplexity`; `--help`
+gives their arguments, and [models.md](models.md#timing-a-model) times a model with `--gemma-prompt`.
+`--perplexity` reports an error and exits nonzero rather than printing a score if evaluation fails or produces
+non-finite logits or a non-finite score.
 
 ## Using libllmcpu in your own program
 
 ### Adding it to your build
 
-With CMake, add libnncpu as a subdirectory or through FetchContent. Only the
-libraries are built when libnncpu is a subproject - not the app, the
-examples or the tests - and `-DLIBNNCPU_MLP=OFF` leaves out mlp:
+With CMake, add libnncpu as a subdirectory or through FetchContent. A subproject builds only the libraries, not the
+app, the examples or the tests, and fetches nothing; `-DLIBNNCPU_MLP=OFF` leaves out mlp:
 
 ```cmake
 set(LIBNNCPU_MLP OFF)   # llmcpu alone
@@ -147,196 +149,192 @@ find_package(llmcpu CONFIG REQUIRED)
 target_link_libraries(myapp PRIVATE llmcpu::llmcpu)
 ```
 
-The library is C++ inside, so link a C program with the C++ linker (in
-CMake, `set_target_properties(myapp PROPERTIES LINKER_LANGUAGE CXX)`). The
-`llmcpu::llmcpu` target brings its own dependencies. Without CMake, link `llmcpu.lib`
-with `winhttp.lib` and `shell32.lib` on Windows, or `libllmcpu.a` with
-`-pthread` on Linux. Your own code needs no AVX2 compiler flags.
-`llmcpu_cpu_supported()` tells you at run time whether the CPU can run llmcpu, so
-your program can fall back gracefully.
+The library is `llmcpu.lib` on Windows and `libllmcpu.a` on Linux, in C17, and links nothing but the C library and,
+on Linux, the math library: CMake adds that to a consumer's link, and a build without CMake adds `-lm`. Your own code
+needs no AVX2 compiler flags, and `llmcpu_cpu_supported()` says at run time whether the CPU can run llmcpu
+([the CPU gate](design.md#the-cpu-gate)).
+
+The program provides, in the model's config, the GGUF file's bytes, mapped or read into memory, which stay put until
+the model and every session of it are destroyed; a host, the `llmcpu_host` table of executable memory, a clock and a
+log; and its threads, as a `dd_dispatch` (without one, everything runs on the calling thread). Memory comes from the
+program too: an allocator for the model's and the sessions' blocks, and a scratch arena for the calls that need
+working memory ([data](design.md#data), [threads](design.md#threads)). The examples' host,
+[example_host.h](../examples/example_host.h) and its files, maps files and gives executable memory and a clock on
+both platforms.
 
 ### A complete program
 
+This program makes a model, starts a conversation and streams two replies. It uses the examples' host for the file,
+the executable memory, the clock and the allocator.
+
 ```c
-#include "llmcpu.h"
-#include <stdio.h>
+#include "example_llmcpu.h"
+
+#include <string.h>
 
 /* Receives the reply as it is generated, in whole UTF-8 characters. */
-static bool print_text(const char* text, size_t length, void* user)
+static bool print_text(void* ctx, dd_string text)
 {
-	(void)user;
-	fwrite(text, 1, length, stdout);
-	fflush(stdout);
+	(void)ctx;
+	example_write(stdout, text);
+	(void)fflush(stdout);
 	return true; /* false would stop the reply */
+}
+
+static int converse(const llmcpu_model* model, dd_arena* scratch, void* ctx)
+{
+	static const char* const turns[2] = {"Why is the sky blue?", "Then why are sunsets red?"};
+	const dd_allocator* alloc = example_allocator();
+	llmcpu_session_config config = llmcpu_session_default_config(model);
+	llmcpu_generate_params gen = llmcpu_generate_default_params();
+	llmcpu_session* chat = NULL;
+	dd_error error;
+	dd_status st;
+	(void)ctx;
+	memset(&error, 0, sizeof error);
+	config.system_prompt = dd_string_cstr("Answer in two sentences.");
+	st = llmcpu_session_create(&config, alloc, &chat, &error);
+	if (st != DD_OK)
+	{
+		example_print_error("cannot start a session", st, &error);
+		return 1;
+	}
+	/* Each turn streams its reply to print_text; the session keeps the conversation between them. */
+	gen.on_text = print_text;
+	for (size_t i = 0; i < 2 && st == DD_OK; ++i)
+	{
+		st = llmcpu_session_chat(chat, dd_string_cstr(turns[i]), &gen, scratch, NULL, &error);
+		(void)printf("\n");
+	}
+	if (st != DD_OK)
+	{
+		example_print_error("the reply failed", st, &error);
+	}
+	llmcpu_session_destroy(chat, alloc);
+	return st == DD_OK ? 0 : 1;
 }
 
 int main(void)
 {
-	llmcpu_model* model = NULL;
-	if (llmcpu_model_load("models/gemma-3-1b-it-Q6_K.gguf", NULL, &model) != LLMCPU_OK)
-	{
-		fprintf(stderr, "cannot load the model: %s\n", llmcpu_last_error());
-		return 1;
-	}
-
-	llmcpu_session_params sp = llmcpu_session_default_params();
-	sp.system_prompt = "Answer in two sentences.";
-	llmcpu_session* chat = NULL;
-	if (llmcpu_session_create(model, &sp, &chat) != LLMCPU_OK)
-	{
-		fprintf(stderr, "cannot start a session: %s\n", llmcpu_last_error());
-		llmcpu_model_free(model);
-		return 1;
-	}
-
-	llmcpu_generate_params gen = llmcpu_generate_default_params();
-	gen.on_text = print_text;
-	llmcpu_session_chat(chat, "Why is the sky blue?", &gen, NULL);
-	printf("\n");
-	llmcpu_session_chat(chat, "Then why are sunsets red?", &gen, NULL); /* the session remembers the conversation */
-	printf("\n");
-
-	llmcpu_session_free(chat);
-	llmcpu_model_free(model);
-	return 0;
+	/* Maps the file, makes the model, runs converse with it, then destroys the model and unmaps the file. */
+	return example_with_model("models/gemma-3-1b-it-Q6_K.gguf", converse, NULL);
 }
 ```
 
-[examples/](../examples) has three complete programs:
+[examples/](../examples) has three complete programs, which the presets build as `llmcpu-minimal`, `llmcpu-embed` and
+`llmcpu-function-call` (elsewhere, configure with `-DLLMCPU_BUILD_EXAMPLES=ON`):
 
-- [minimal.c](../examples/minimal.c): one chat message.
+- [minimal.c](../examples/minimal.c): one chat message, from the command line, and its speed.
 - [embed.c](../examples/embed.c): semantic search with an embedding model.
 - [function_call.c](../examples/function_call.c): a FunctionGemma call and its result.
 
-The presets build them as `llmcpu-minimal`, `llmcpu-embed` and
-`llmcpu-function-call`, in the build tree; elsewhere configure with
-`-DLLMCPU_BUILD_EXAMPLES=ON`. They are C, so every build checks that
-`llmcpu.h` stays valid C.
-
 ### The API at a glance
 
-| functions | for |
-| --- | --- |
-| `llmcpu_model_load`, `llmcpu_model_free`, `llmcpu_model_get_info` | loading a GGUF file; `llmcpu_model_params` picks the weight format and a progress callback |
-| `llmcpu_session_create`, `llmcpu_session_free`, `llmcpu_session_reset` | a conversation; `llmcpu_session_params` sets the context size, seed, system prompt, drafter, K/V type and thinking |
-| `llmcpu_session_chat` | one chat turn in the model's own template: the answer streams to `on_text` and, with thinking on, the reasoning to `on_thinking` |
-| `llmcpu_session_translate` | one translation turn (TranslateGemma, or any chat model) |
-| `llmcpu_session_generate`, `llmcpu_session_eval`, `llmcpu_session_logits`, `llmcpu_session_sample` | working with raw tokens: completion, scoring, your own sampling |
-| `llmcpu_tokenize`, `llmcpu_token_to_piece`, `llmcpu_token_is_eog` | the tokenizer |
-| `llmcpu_embed` | a unit-length embedding vector from an embedding model; no session needed |
-| `llmcpu_session_cancel` | stopping a running call, from another thread or a signal handler |
-| `llmcpu_set_num_threads`, `llmcpu_set_log_callback`, `llmcpu_last_error`, `llmcpu_cpu_supported` | process-wide settings and error details |
+- **A model**: `llmcpu_model_size`, `llmcpu_model_init`, `llmcpu_model_create` and `llmcpu_model_destroy`, of a GGUF
+  file's bytes, as one block. `llmcpu_model_config`, which `llmcpu_model_default_config` fills, holds the file, the
+  weight format, the host, the dispatch and a progress callback. `llmcpu_model_describe` says what a model is, in an
+  `llmcpu_model_info`.
+- **A conversation**: `llmcpu_session_size`, `llmcpu_session_init`, `llmcpu_session_create`, `llmcpu_session_destroy`
+  and `llmcpu_session_reset`. `llmcpu_session_config`, which `llmcpu_session_default_config` fills, sets the context
+  size, the seed, the system prompt, the drafter, the K/V type, thinking and a profile.
+- **A turn**: `llmcpu_session_chat`, in the model's own template, streams the answer to `on_text` and, with thinking
+  on, the reasoning to `on_thinking`; `llmcpu_session_translate` translates (TranslateGemma, or any chat model).
+- **Raw tokens**: `llmcpu_session_generate`, `llmcpu_session_eval`, `llmcpu_session_logits` and
+  `llmcpu_session_sample`, for completion, scoring and your own sampling; `llmcpu_session_n_ctx` and
+  `llmcpu_session_n_past`.
+- **The tokenizer**: `llmcpu_tokenize`, `llmcpu_token_piece`, `llmcpu_token_text`, `llmcpu_token_is_eog`,
+  `llmcpu_token_bos` and `llmcpu_token_eos`.
+- **Embeddings**: `llmcpu_embed` writes a unit-length vector from an embedding model, with no session.
+- **The rest**: `llmcpu_session_cancel` stops a running call, from any thread or a signal handler;
+  `llmcpu_perf_report` writes a session's `llmcpu_perf` as a table of time and bandwidth per phase;
+  `llmcpu_cpu_supported` and `llmcpu_version`.
 
 The rules that matter:
 
-- A loaded model is read-only. Any number of sessions on any threads can
-  share it, and it must outlive them, as must a session's drafter.
-- Drive each session from one thread at a time. `llmcpu_session_cancel()` is
-  the exception, and `llmcpu_embed()` may run on any number of threads at once.
-- Failures are reported through return values (an `llmcpu_status`, or -1,
-  NULL or `LLMCPU_TOKEN_NULL`), and `llmcpu_last_error()` describes the last one
-  on the calling thread.
-- Strings are UTF-8, including file paths on Windows. Streamed text always
-  arrives in whole characters.
-- All sessions share one worker pool, so two sessions running at once is
-  safe but not faster.
+- **A model is read-only once made**: any number of sessions on any threads can share it, and its dispatch may then
+  be called from several threads at once. Destroy the model and each of its sessions before the file's bytes go, and
+  keep a session's drafter until the session is destroyed.
+- **One thread drives a session at a time.** `llmcpu_session_cancel` is the exception, and `llmcpu_embed` may run on
+  any number of threads at once, each with a scratch arena of its own.
+- **Failures**: a call that can fail returns a `dd_status` and fills the `dd_error` it is given, which may be null,
+  with the reason. The init and create calls leave `*out` unchanged when they fail, and `llmcpu_session_eval` changes
+  nothing when the context is full (`DD_LIMIT`).
+- **Text** is UTF-8 in a `dd_string`, a pointer and a length with no terminator. Streamed text arrives in whole
+  characters, with U+FFFD for bytes that are not UTF-8.
+- **Results go into memory you pass**: `llmcpu_tokenize` writes the tokens when your slice holds them all, and
+  otherwise returns `DD_TOO_SMALL` with the count it needs, writing nothing; `llmcpu_perf_report` does the same with
+  the length. Calls that need working memory take it from your scratch arena and give it back before they return.
+- **The library makes no system call** and allocates only from your allocator and arenas. Its notes go to the host's
+  `log`, and are dropped without one. The one exception is a broken invariant, which is a bug: it stops the program
+  with a line on stderr.
+- **Sessions share the model's dispatch**, so they share its threads.
 
-[llmcpu.h](../src/libllmcpu/llmcpu.h) documents every function. It is the only public
-header; the other headers in `src/libllmcpu` are internal and may change.
+[llmcpu.h](../src/libllmcpu/llmcpu.h) documents every function. With [dd.h](../include/dd.h) it is the whole public
+surface; the other headers in `src/libllmcpu` are internal.
 
 ## Getting the best speed
 
-- **Generation is limited by memory bandwidth.** Each new token reads every
-  weight once, so a smaller model or `--q4` is faster. Dual-channel memory
-  matters more than core count, and more than about 8 threads rarely helps.
-- **Gemma 4 has drafters.** With `mtp-gemma-4-e2b-q8` (or the E4B or 26B one)
-  downloaded, llmcpu picks it up automatically. Replies come 1.2–2× faster, with
-  exactly the same text.
-- **Prompts are cheaper than replies.** llmcpu reads a prompt 16 tokens per pass
-  over the weights, so a long pasted document costs far less per token than
-  the reply.
-- **Thinking is paid for at reply speed.** With `--think`, a model may write
-  hundreds or thousands of tokens of reasoning before its answer. On a CPU
-  that takes minutes for the larger models, so turn it on for the questions
-  that need it.
-- **Long contexts are cheapest on Gemma.** Each reply token reads the K/V
-  cache as well as the weights. The cache is BF16, and Gemma's
-  sliding-window layers keep only their window, so Gemma 3 1B holds an 8K
-  context (`-c 8192`) in under 50 MB. An all-attention model such as Qwen3
-  4B needs over 1 GB for the same.
-- **Load from a local disk.** Loading decodes the weights once, which takes a
-  second or two for a small model on an SSD. Under WSL, keep models on the
-  Linux file system: reading them from `/mnt/c` is several times slower.
-- `--perf` shows where the time goes, phase by phase, with the bandwidth each
-  phase reached.
+- **Writing is limited by memory bandwidth.** Each new token reads every weight it uses once, so a smaller model or
+  `--q4` is faster, and the memory's bandwidth matters more than the number of cores.
+- **Gemma 4 has drafters.** With `mtp-gemma-4-e2b-q8` (or the E4B or 26B A4B one) downloaded, llmcpu uses it unasked,
+  and replies come faster with exactly the same text ([speculative decoding](design.md#speculative-decoding));
+  [models.md](models.md#with-a-drafter) has the measured gains.
+- **Prompts are cheaper than replies.** llmcpu reads a prompt 16 tokens to a pass over the weights
+  ([batches](design.md#batches)), so a long pasted document costs far less a token than the reply.
+- **Thinking is paid for at reply speed.** With `--think`, a model writes its reasoning before its answer, token by
+  token, so turn it on for the questions that need it.
+- **Long contexts are cheapest on Gemma.** Each reply token reads the K/V cache as well as the weights. The cache is
+  BF16, and Gemma's sliding-window layers keep only their window, so Gemma 3 1B holds an 8K context (`-c 8192`) in
+  under 50 MB, where an all-attention model such as Qwen3 4B needs over 1 GB.
+- **`--perf`** shows where the time goes, phase by phase, with the bandwidth each phase reached.
 
 ## Limitations
 
-- x86-64 CPUs with AVX2 and FMA only: no GPU, ARM or macOS support.
-- Text only. Vision projector files (`mmproj-*`) are skipped, so models take
-  no image input.
-- Thinking is off unless you ask for it (`--think`, or
-  `llmcpu_session_params.thinking`), and a model's earlier reasoning stays in the
-  context rather than being dropped between turns.
-- Qwen3.8-Flash-Next, a 125B mixture of experts with n-gram embeddings, is
-  not supported.
-- One conversation per session. There is no server mode: llmcpu is a library
-  and a command-line app.
+- x86-64 with AVX2, FMA and F16C, on Windows and Linux: no GPU, and no ARM.
+- Text only: vision projector files (`mmproj-*`) are refused, and the picker skips them, so models take no images.
+- Thinking is off unless asked for (`--think`, or `llmcpu_session_config.thinking`), but for a model made to always
+  reason, and a model's earlier reasoning stays in the context rather than being dropped between turns.
+- Of the mixtures of experts, only Gemma 4's run: Qwen's, Qwen3.8-Flash-Next among them, are refused
+  ([what does not load](models.md#what-does-not-load)).
+- One conversation a session, and no server mode: llmcpu is a library and a command-line app.
 
 ## Troubleshooting
 
-| problem | what to do |
-| --- | --- |
-| "this CPU is not supported" | The CPU lacks AVX2 or FMA (see [requirements](#requirements)), so llmcpu cannot run on it. |
-| A model will not load | `llmcpu --inspect-model FILE` says why. Prefer a Q4_K_M, Q6_K or Q8_0 file; IQ-quantised and Q2_K/Q3_K ones are not supported. |
-| The model forgot the conversation | It filled the context window (4096 tokens by default), so llmcpu started afresh. Use a larger `-c`. |
-| Replies are slow | Try `--q4` or a smaller model, close memory-hungry programs, and look at `--perf`. |
-| `dd.ps1` will not run | A repository downloaded as a ZIP may need `Get-ChildItem -Recurse \| Unblock-File` first, or run it as `powershell -ExecutionPolicy Bypass -File .\dd.ps1 ...`. |
-| The Windows build cannot find the compiler | `dd.ps1` finds Visual Studio through `vswhere.exe`; it needs the *Desktop development with C++* workload. Without dd, run CMake from an *x64 Native Tools Command Prompt*, because Ninja calls `cl.exe` directly. |
+- **"this CPU is not supported"**: the CPU lacks AVX2, FMA or F16C ([requirements](#requirements)), so llmcpu cannot
+  run on it.
+- **A model will not load**: the message says why, and `llmcpu --inspect-model FILE` lists the file's tensor types and
+  says whether llmcpu supports its architecture and types. Prefer a Q4_K_M, Q6_K or Q8_0 file
+  ([what loads](models.md#what-loads)).
+- **The conversation started afresh**: it filled the context window (up to 4096 tokens by default). Use a larger `-c`.
+- **Replies are slow**: try `--q4` or a smaller model, and look at `--perf`.
+- **`dd.ps1` will not run**: a repository downloaded as a ZIP may need `Get-ChildItem -Recurse | Unblock-File` first,
+  or run it as `powershell -ExecutionPolicy Bypass -File .\dd.ps1 ...`.
+- **The Windows build finds no compiler**: install Visual Studio's x64 C compiler, the component `dd.ps1` asks
+  `vswhere.exe` for ([requirements](#requirements)).
 
 ## How it works
 
-- **Loading.** The GGUF file is memory-mapped and parsed in place. Packed
-  weights (F16, BF16, Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0 and Q4_K / Q5_K /
-  Q6_K) are decoded once, at load time, into llmcpu's own layout: 8-bit with
-  BF16 block scales by default, 4-bit under `--q4`, or BF16 under `--bf16`.
-  F32 tensors, and BF16 ones under `--bf16`, are used in place.
-- **The JIT.** Matrix-vector kernels are emitted as x86-64 machine code
-  specialised to each matrix shape, then cached and reused. Each keeps four
-  independent FMA accumulators, so FMA latency does not hold back the stream
-  of weights. Softmax, the norms, RoPE, soft-capping, SwiGLU and GELU are
-  in-house AVX2/FMA kernels too.
-- **Batched prefill.** One pass over the weights serves 16 prompt tokens, and
-  the 8-bit and 4-bit kernels work through them three at a time. That makes
-  prompt processing compute-bound rather than bandwidth-bound.
-- **Threads.** A static worker pool (by default `min(8, CPUs)`) splits every
-  large matrix by rows. It also splits attention across positions for
-  prompts, embedded texts and long-context replies.
-- **Compact context.** The K/V cache is BF16, and sliding-window layers keep
-  a ring of their recent rows. Gemma 3 1B at an 8K context holds 48.5 MB of
-  K/V, where F32 buffers of the whole context would take 416 MB.
-- **Model families.** These include:
-  - Gemma 4, including the 26B A4B mixture of experts (128 experts, 8 per
-    token).
-  - Qwen 3.5, 3.6 and 3.8, hybrids whose Gated DeltaNet layers keep a
-    recurrent state, with gated attention every fourth layer.
-  - EmbeddingGemma, FunctionGemma and TranslateGemma, each with the prompt
-    format it was trained on.
-
-  The Qwen models' logits, EmbeddingGemma's vectors and the tokenizer are
-  checked against llama.cpp.
-- **Speculative decoding.** A Gemma 4 model uses its `mtp-*.gguf` drafter
-  to guess several tokens, then checks them all in one pass. With 8-bit or
-  4-bit weights, the output is exactly what it would be without the drafter.
-- **No computation graph.** The forward pass calls the kernels directly. All
-  OS calls sit behind a small `sys.h` layer. The kernels use the Windows x64
-  calling convention, with a register shuffle on Linux, so one set of
-  encoders serves both platforms.
+The program passes the GGUF file's bytes; the library indexes them in place and makes the model as one block, decoding
+the weights once into its own format ([weights](design.md#weights)). Its matrix-vector kernels are x86-64 machine code
+it emits for each matrix's shape, into executable memory from the host, sealed before any kernel runs
+([the JIT](design.md#the-jit)). Its parallel work runs on the program's threads through the dispatch
+([threads](design.md#threads)), the forward pass runs each layer through those kernels
+([the forward pass](design.md#the-forward-pass)), and a session holds a conversation, its K/V cache and its sampler
+([the session](design.md#the-session)). The app implements the host on libdesktop's `sys` layer, and downloads models
+through its `web` layer.
 
 ![llmcpu architecture](../llmcpu-diagram.png)
 
-[design.md](design.md) covers all of this in depth: the data layouts, the
-JIT and its ABI, threading, the forward pass and the measured performance.
-[llmcpu-diagram.py](llmcpu-diagram.py) draws the figure (Python and Pillow),
-and [llmcpu-demo.py](llmcpu-demo.py) records a real chat (Linux or WSL) and
-renders the README's animation.
+[llmcpu-diagram.py](llmcpu-diagram.py) draws the figure, with Python and Pillow, and [llmcpu-demo.py](llmcpu-demo.py)
+records a chat with llmcpu on Linux and renders the README's animation from it.
+
+## Where this lives
+
+- `src/libllmcpu/llmcpu.h`: the API and its rules.
+- `src/appllmcpu/cli.c` (`app_print_usage`): the options. `chat.c` (`app_run_chat`, `app_chat_command_of`): the chat
+  and its commands. `embed.c` (`app_run_embed`): the embedding mode.
+- `src/appllmcpu/models.c` (`app_resolve_model`, `app_find_drafter`, `app_download_folder`, `app_check_catalog_file`),
+  `model_catalog.c` and `download.c`: finding, downloading and checking models.
+- `src/appllmcpu/host.c`: the app's host and threads; `main.c`: the CPU check.
+- `examples/`: the example programs, over `example_llmcpu.h` and `example_host.h`.
+- `CMakeLists.txt`: the targets, their options and the install.

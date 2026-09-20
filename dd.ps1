@@ -14,9 +14,11 @@ Commands:
   test          Build and run CTest for Debug and Release
   test-debug    Build and run CTest for Debug
   test-release  Build and run CTest for Release
+  asan          Build isolated sanitizer Debug and run CTest
   run           Build Release and run llmcpu (its arguments follow: .\dd.ps1 run -m NAME)
   download      Build Release and download a model: llmcpu --download [NAME] [-y]
   example       Fetch Fashion-MNIST into data\ and train the mlp example on it (its arguments follow)
+  vs            Open this folder in Visual Studio
   clean         Remove Windows build directories
   fmt           Run clang-format on repo sources
   env           Import the MSVC compiler environment into this shell
@@ -79,14 +81,27 @@ function Test-Config([string]$BuildPreset, [string]$TestPreset, [string[]]$Extra
 Push-Location $PSScriptRoot
 try {
     switch ($cmd) {
+        'vs'           {
+            if ($rest.Count -gt 0) { throw 'vs does not accept arguments.' }
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (-not (Test-Path -LiteralPath $vswhere)) { throw 'Visual Studio installer (vswhere.exe) not found.' }
+            $devenv = & $vswhere -latest -find 'Common7\IDE\devenv.exe'
+            if ($LASTEXITCODE -ne 0) { throw "vswhere failed with exit code $LASTEXITCODE." }
+            if (-not $devenv) { throw 'Visual Studio IDE not found. Build Tools alone cannot open a folder.' }
+            Start-Process -FilePath $devenv -ArgumentList ('"{0}"' -f $PSScriptRoot) -WorkingDirectory $PSScriptRoot
+        }
         'build'        { Build-Config 'windows-debug' $rest; Build-Config 'windows-release' $rest }
         'debug'        { Build-Config 'windows-debug' $rest }
         'release'      { Build-Config 'windows-release' $rest }
         'test'         { Test-Config 'windows-debug' 'windows-debug' $rest; Test-Config 'windows-release' 'windows-release' $rest }
         'test-debug'   { Test-Config 'windows-debug' 'windows-debug' $rest }
         'test-release' { Test-Config 'windows-release' 'windows-release' $rest }
+        'asan'         { Test-Config 'windows-asan' 'windows-asan' $rest }
         'run'          { Build-Config 'windows-release' @(); Invoke-Checked (Join-Path $PSScriptRoot 'exe\llmcpu.exe') $rest }
-        'download'     { Build-Config 'windows-release' @(); Invoke-Checked (Join-Path $PSScriptRoot 'exe\llmcpu.exe') (@('--download') + $rest) }
+        'download'     {
+            Build-Config 'windows-release' @()
+            Invoke-Checked (Join-Path $PSScriptRoot 'exe\llmcpu.exe') (@('--download') + $rest)
+        }
         'example'      {
             Invoke-Checked python @((Join-Path $PSScriptRoot 'tools\fetch_fashion_mnist.py'))
             Build-Config 'windows-release' @()

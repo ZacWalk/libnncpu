@@ -1,116 +1,178 @@
-// llmcpu — sessions: one conversation's context, KV cache and sampler.
-//
-// The context is a token list whose first `cache.cur_pos` tokens have been
-// run through the model. The rest are "pending": appended but not yet
-// evaluated. Generation leaves its last token pending rather than paying a
-// forward pass that may never be needed; the next call evaluates it first.
-// `hidden` holds the model's final hidden state after the last evaluated
-// token, from which the next token's logits are computed on demand.
+/* session.h - a session: one conversation's context, its K/V cache and forward scratch, the sampler and its random
+ * stream, and the generation and chat turns that run on them. Internal; the public API is llmcpu.h. session.c defines
+ * the session's size, init, create and destroy and does the work; llmcpu.c wraps the calls in the public API.
+ *
+ * Reads: the model and its tokenizer, read only; the arguments; the model's host's clock.
+ * Writes: the session's block only: the context, the caches, the scratch, the sampler's state, the bytes the streams
+ *   carry between calls; and the session's profile. The model is never written. A chat or translation turn builds its
+ *   text in the caller's scratch arena, restored before it returns; nothing allocates.
+ * Lifetimes: a session is one block of llmcpu_session_size() bytes, carved by llmcpu_session_init(), or one block from
+ *   the caller's allocator that llmcpu_session_create() takes and llmcpu_session_destroy() gives back. The block never
+ *   moves, so the drafter's cache may point into the session's own. The model and any drafter must outlive the
+ *   session. Logits are valid until the session's next call.
+ * Concurrency: one thread at a time, except llmcpu_atomic_store_u32() on the cancel cell (atomic.h).
+ */
 
-#pragma once
+#ifndef LLMCPU_SESSION_H
+#define LLMCPU_SESSION_H
 
+#include "llmcpu.h"
+#include "llmcpu_base.h"
 #include "model.h"
+#include "tokenizer.h"
 
-#include <atomic>
-#include <random>
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Tokens per round an MTP drafter guesses by default: fewer for a mixture-of-experts model, where every extra token
+ * checked reads experts of its own. */
+enum
+{
+	LLMCPU_SESSION_DRAFT_N = 4,
+	LLMCPU_SESSION_DRAFT_N_MOE = 2
+};
+
+/* The most bytes of an incomplete UTF-8 character a stream keeps between calls: a character is at most four bytes. */
+enum
+{
+	LLMCPU_UTF8_CARRY = 3
+};
+
+/* The words of std::mt19937_64's state. */
+enum
+{
+	LLMCPU_RNG_WORDS = 312
+};
+
+/* The sampler's random stream: std::mt19937_64 as the original used it, so a seed gives the same draws. */
+typedef struct llmcpu_rng
+{
+	uint64_t state[LLMCPU_RNG_WORDS];
+	size_t next; /* the next word to temper; LLMCPU_RNG_WORDS when the state has to be twisted first */
+} llmcpu_rng;
+
+/* A sampler candidate: a logit and the token it belongs to. */
+typedef struct llmcpu_candidate
+{
+	float logit;
+	int32_t id;
+} llmcpu_candidate;
+
+typedef struct llmcpu_slice_candidate
+{
+	llmcpu_candidate* p;
+	size_t len;
+} llmcpu_slice_candidate;
+
+/* Tells a reply's reasoning from its answer, token by token, by the model's thought markers. The markers show nowhere,
+ * and neither do the name line that opens a Gemma 4 thought channel or the newlines that open the reasoning and the
+ * answer after it. */
+typedef struct llmcpu_thought_split
+{
+	llmcpu_token open;  /* the marker that opens the reasoning, -1 without one */
+	llmcpu_token close; /* the marker that closes it, -1 without one */
+	bool label;         /* a channel name line follows `open` */
+	bool inside;        /* in the reasoning */
+	bool skip_line;     /* dropping the channel name line */
+	bool trim;          /* dropping the newlines that open the reasoning or the answer */
+} llmcpu_thought_split;
 
 struct llmcpu_session
 {
-	const llmcpu_model* model = nullptr;
-	model_kv_cache cache;
-	std::vector<int> tokens;   // the whole context
-	std::vector<float> hidden; // [n_embd] after tokens[cache.cur_pos - 1]
-	std::vector<float> logits; // [n_vocab]; also the argmax scratch
-	bool have_hidden = false;
-	bool logits_valid = false;
-	// Recurrent models (Gated DeltaNet): `hidden` as it was when the cache's
-	// state was last saved, at the start of a call spanning several batches,
-	// so that a failed or cancelled call can put the session back (see
-	// model_state_save).
-	std::vector<float> saved_hidden;
-	bool saved_have_hidden = false;
-	std::string system_prompt;
-	bool thinking = false; // chat turns let the model reason first (llmcpu_session_params.thinking)
-	std::mt19937_64 rng;
-	std::atomic<bool> cancel{false};
+	uint8_t*
+		block; /* the block the session is in, and its size: given back by llmcpu_session_destroy() when owns_block */
+	size_t block_bytes;
+	bool owns_block;
+	const llmcpu_model* model;
+	const llmcpu_model* draft; /* the MTP drafter, or NULL */
 
-	// Generated bytes not yet passed to on_text (and to on_thinking): the
-	// start of a character that a stopped generation cut in half, kept so
-	// that a call carrying on from it can complete it.
-	std::string text_pending;
-	std::string thought_pending;
+	llmcpu_model_kv_cache cache;  /* the model's K/V cache, recurrent state and forward scratch */
+	llmcpu_model_kv_cache dcache; /* the drafter's; its K/V reads `cache` */
 
-	// Sampler scratch, reused across tokens.
-	std::vector<std::pair<float, int>> candidates;
-	std::vector<float> probs;
+	llmcpu_slice_token tokens; /* the context: n_ctx tokens, the first n_tokens of them in use */
+	size_t n_tokens;
+	llmcpu_slice_token turn; /* a chat turn's tokens before they join the context: n_ctx of them */
+	dd_string system_prompt; /* a copy of the system prompt, used by llmcpu_session_chat() */
+	bool thinking;           /* chat turns let the model reason first */
 
-	// MTP speculative decoding (optional). `dcache` reads `cache`, so the
-	// session must not move once initialised.
-	const llmcpu_model* draft = nullptr;
-	model_kv_cache dcache;
-	int n_draft = 0;                  // most tokens drafted per round
-	std::vector<float> draft_h;       // [n_embd] the drafter's recurrent input
-	std::vector<int> verify_tokens;   // [n_draft + 1] the token, then its drafts
-	std::vector<float> verify_logits; // [(n_draft + 1) * n_vocab]
+	dd_slice_f32 hidden; /* [n_embd] the final hidden state after tokens[cache.cur_pos - 1] */
+	bool have_hidden;
+	dd_slice_f32 logits; /* [n_vocab]: the logits, when logits_valid; also the argmax scratch */
+	bool logits_valid;
+	dd_slice_f32 saved_hidden; /* [n_embd] `hidden` as it was when the recurrent state was saved */
+	bool saved_have_hidden;
+
+	llmcpu_rng rng;
+	uint32_t cancel; /* atomic: set by llmcpu_session_cancel(), cleared at the start of each call */
+
+	/* Generated bytes not yet delivered to on_text and to on_thinking: the start of a character that a stopped
+	 * generation cut in half, kept so that a call carrying on from it can complete it. */
+	uint8_t text_pending[LLMCPU_UTF8_CARRY];
+	size_t text_pending_len;
+	uint8_t thought_pending[LLMCPU_UTF8_CARRY];
+	size_t thought_pending_len;
+
+	llmcpu_slice_candidate candidates; /* [n_vocab]: the sampler's candidates */
+	dd_slice_f32 probs;                /* [n_vocab]: the sampler's probabilities */
+	dd_slice_u8 work;                  /* the bytes a stream joins with what it carries */
+	dd_slice_u8 ready;                 /* the valid text a stream hands on */
+
+	int32_t n_draft;                  /* most tokens drafted per round; 0 without a drafter */
+	dd_slice_f32 draft_h;             /* [n_embd] the drafter's recurrent input and its output */
+	llmcpu_slice_token verify_tokens; /* [n_draft + 1] the token, then its drafts */
+	dd_slice_f32 verify_logits;       /* [(n_draft + 1) * n_vocab] */
 };
 
-bool session_init(llmcpu_session& s, const llmcpu_model& m, const llmcpu_session_params& p);
-void session_reset(llmcpu_session& s);
+/* A session's block holds the session struct, the K/V caches (and a drafter's), the context, the sampler's and streams'
+ * scratch and the copy of the system prompt, each part on a 16-byte boundary. Its size depends on the model's dispatch
+ * width (the attention slots). */
 
-// MTP drafting: tokens drafted per round by default (fewer for a
-// mixture-of-experts model, where every extra token checked reads experts
-// of its own), and the probability below which the drafter's guess ends a
-// round (a guess it is unsure of is rarely kept, and checking it costs more
-// than it saves).
-constexpr int SESSION_DRAFT_N = 4;
-constexpr int SESSION_DRAFT_N_MOE = 2;
-constexpr float SESSION_DRAFT_P_MIN = 0.7f;
+/* The public calls' work. Each takes a session that is not in use by another call; llmcpu.c clears the cancel cell
+ * before the call, as the public contract says. */
+void llmcpu_session_do_reset(llmcpu_session* session);
+dd_status llmcpu_session_do_eval(llmcpu_session* session, llmcpu_view_token tokens, dd_error* error);
+dd_view_f32 llmcpu_session_do_logits(llmcpu_session* session);
+dd_status llmcpu_session_do_sample(llmcpu_session* session, const llmcpu_sampler_params* params, llmcpu_token* token,
+                                   dd_error* error);
+dd_status llmcpu_session_do_generate(llmcpu_session* session, llmcpu_view_token prompt,
+                                     const llmcpu_generate_params* params, llmcpu_generate_result* result,
+                                     dd_error* error);
+dd_status llmcpu_session_do_chat(llmcpu_session* session, dd_string message, const llmcpu_generate_params* params,
+                                 dd_arena* scratch, llmcpu_generate_result* result, dd_error* error);
+dd_status llmcpu_session_do_translate(llmcpu_session* session, dd_string text, dd_string source, dd_string target,
+                                      const llmcpu_generate_params* params, dd_arena* scratch,
+                                      llmcpu_generate_result* result, dd_error* error);
 
-llmcpu_status session_eval(llmcpu_session& s, const int* tokens, int n_tokens);
-const float* session_logits(llmcpu_session& s);
-int session_sample(llmcpu_session& s, const llmcpu_sampler_params& p);
-llmcpu_status session_generate(llmcpu_session& s, const int* prompt, int n_prompt, const llmcpu_generate_params& p,
-                               llmcpu_generate_result& r);
-llmcpu_status session_chat(llmcpu_session& s, const std::string& message, const llmcpu_generate_params& p,
-                           llmcpu_generate_result& r);
-// A chat turn asking for `text` to be translated from `source` into
-// `target` (language codes, or names for models without a language list).
-llmcpu_status session_translate(llmcpu_session& s, const std::string& text, const std::string& source,
-                                const std::string& target, const llmcpu_generate_params& p, llmcpu_generate_result& r);
+/* Chooses a token from `logits` (n_vocab values, as the model gave them) with the sampler's rules, drawing from the
+ * session's random stream once. The logits may be the session's own scratch. */
+llmcpu_token llmcpu_session_sample_logits(llmcpu_session* session, dd_view_f32 logits,
+                                          const llmcpu_sampler_params* params);
 
-// The tokens of one chat turn after `context`, the conversation so far:
-// the system prompt on the first turn, or on later ones the end of a reply
-// left open; then the user's `message` in the model's turn format, and the
-// opening of the reply. `thinking` lets a model that can reason do so (see
-// model_vocab::can_think).
-std::vector<int> session_turn_tokens(const model_vocab& v, const std::vector<int>& context, const std::string& system,
-                                     const std::string& message, bool thinking);
+/* The tokens of one chat turn after `context`, the conversation so far: the system prompt on the first turn, or on
+ * later ones the end of a reply left open; then `message` in the tokenizer's turn format, and the opening of the reply.
+ * The system prompt is `system` (empty for none). Writes as many as `out` holds and sets *count to how many the turn
+ * needs. `scratch` holds the turn's text and is given back before the call returns. */
+dd_status llmcpu_session_turn_tokens(const llmcpu_tokenizer* tok, llmcpu_view_token context, dd_string system,
+                                     dd_string message, bool thinking, llmcpu_slice_token out, size_t* count,
+                                     dd_arena* scratch, dd_error* error);
 
-// Tells a reply's reasoning from its answer, token by token, by the model's
-// thought markers (model_vocab::tok_thought_open / close). The markers show
-// nowhere, and neither do the name line that opens a Gemma 4 thought channel
-// or the newlines that open the reasoning and the answer after it.
-struct thought_split
-{
-	int open = -1, close = -1;
-	bool label = false;     // a channel name line follows `open`
-	bool inside = false;    // in the reasoning
-	bool skip_line = false; // dropping the channel name line
-	bool trim = false;      // dropping the newlines that open the reasoning or the answer
+/* The thought split: started from the end of `context`, it routes each generated token to the reasoning or the
+ * answer. route() sets `text` to the part of `piece` to show, a view into `piece`, and returns whether the token is
+ * reasoning. */
+void llmcpu_thought_split_start(llmcpu_thought_split* split, const llmcpu_tokenizer* tok, llmcpu_view_token context);
+bool llmcpu_thought_split_route(llmcpu_thought_split* split, llmcpu_token token, dd_string piece, dd_string* text);
 
-	// Carry on from the end of `context`: inside the reasoning when the last
-	// marker in the current turn opened it.
-	void start(const model_vocab& v, const std::vector<int>& context);
-	// Whether `token` belongs to the reasoning; `text` gets the part of its
-	// `piece` to show.
-	bool route(int token, const std::string& piece, std::string& text);
-};
+/* Moves the longest complete, valid UTF-8 prefix of `pending` into `out`, writing U+FFFD for each byte sequence
+ * that cannot form a character (the maximal-subpart rule). A character cut off by the end of `pending` stays
+ * unconsumed to be completed by later bytes, unless `final`, which makes it U+FFFD. Returns the number of bytes of
+ * `pending` consumed and sets *out_len to the bytes written. `out` must hold three bytes for each byte of `pending`. */
+size_t llmcpu_utf8_take(dd_view_u8 pending, bool final, dd_slice_u8 out, size_t* out_len);
 
-// Move the longest complete, valid UTF-8 prefix of `pending` to the end of
-// `out`, writing U+FFFD for each byte sequence that cannot form a character
-// (the maximal-subpart rule decoders use). A character cut off by the end of
-// `pending` stays there to be completed by later bytes; with `final` it
-// becomes U+FFFD instead.
-void utf8_take(std::string& pending, std::string& out, bool final);
+/* Seeds the sampler's random stream as std::mt19937_64::seed(seed) does, and draws the next uniform value in
+ * [0, 1) as the MSVC standard library's std::uniform_real_distribution<double>(0, 1) does over it: the top 53 bits
+ * of one word. */
+void llmcpu_rng_seed(llmcpu_rng* rng, uint64_t seed);
+double llmcpu_rng_uniform(llmcpu_rng* rng);
+
+#endif

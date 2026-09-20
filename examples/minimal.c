@@ -1,65 +1,64 @@
-/* minimal.c — the smallest complete libllmcpu program, in plain C.
+/* minimal.c - the smallest complete libllmcpu program.
  *
  *   llmcpu-minimal MODEL.gguf "Why is the sky blue?"
  *
- * Loads a model, sends one message in the model's own chat format, and
- * streams the reply to stdout. Everything it uses is in llmcpu.h.
+ * Makes the model of a GGUF file, sends one message in the model's own chat format, and streams the reply to stdout.
+ * The library's API is llmcpu.h; example_llmcpu.h supplies the host it runs on.
  */
 
-#include "llmcpu.h"
+#include "example_llmcpu.h"
 
-#include <stdio.h>
+#include <inttypes.h>
+#include <string.h>
 
-static bool print_text(const char* text, size_t length, void* user)
+static bool print_text(void* ctx, dd_string text)
 {
-	(void)user;
-	fwrite(text, 1, length, stdout);
-	fflush(stdout);
-	return true; /* returning false would stop the reply */
+	(void)ctx;
+	example_write(stdout, text);
+	(void)fflush(stdout);
+	return true; /* false would stop the reply */
+}
+
+static int chat(const llmcpu_model* model, dd_arena* scratch, void* ctx)
+{
+	const char* message = (const char*)ctx;
+	const dd_allocator* alloc = example_allocator();
+	llmcpu_session_config config = llmcpu_session_default_config(model);
+	llmcpu_generate_params gen = llmcpu_generate_default_params();
+	llmcpu_session* session = NULL;
+	llmcpu_generate_result result;
+	dd_error error;
+	dd_status st;
+	memset(&error, 0, sizeof error);
+	memset(&result, 0, sizeof result);
+	st = llmcpu_session_create(&config, alloc, &session, &error);
+	if (st != DD_OK)
+	{
+		example_print_error("cannot start a session", st, &error);
+		return 1;
+	}
+	gen.on_text = print_text;
+	st = llmcpu_session_chat(session, dd_string_cstr(message), &gen, scratch, &result, &error);
+	(void)printf("\n");
+	if (st == DD_OK)
+	{
+		const double rate = result.decode_ms > 0.0 ? 1000.0 * (double)result.n_generated / result.decode_ms : 0.0;
+		(void)fprintf(stderr, "[%" PRId32 " tokens at %.1f tokens/s]\n", result.n_generated, rate);
+	}
+	else
+	{
+		example_print_error("the reply failed", st, &error);
+	}
+	llmcpu_session_destroy(session, alloc);
+	return st == DD_OK ? 0 : 1;
 }
 
 int main(int argc, char** argv)
 {
-	llmcpu_model* model = NULL;
-	llmcpu_session* session = NULL;
-	llmcpu_generate_params gen;
-	llmcpu_generate_result result;
-	llmcpu_status status;
-
 	if (argc < 3)
 	{
-		fprintf(stderr, "usage: %s MODEL.gguf \"message\"\n", argv[0]);
+		(void)fprintf(stderr, "usage: %s MODEL.gguf \"message\"\n", argv[0]);
 		return 2;
 	}
-	if (!llmcpu_cpu_supported())
-	{
-		fprintf(stderr, "this CPU lacks AVX2 and FMA, which llmcpu needs\n");
-		return 1;
-	}
-
-	/* NULL params: the defaults (8-bit weights, no progress callback). */
-	if (llmcpu_model_load(argv[1], NULL, &model) != LLMCPU_OK)
-	{
-		fprintf(stderr, "cannot load %s: %s\n", argv[1], llmcpu_last_error());
-		return 1;
-	}
-	if (llmcpu_session_create(model, NULL, &session) != LLMCPU_OK)
-	{
-		fprintf(stderr, "cannot start a session: %s\n", llmcpu_last_error());
-		llmcpu_model_free(model);
-		return 1;
-	}
-
-	gen = llmcpu_generate_default_params();
-	gen.on_text = print_text;
-	status = llmcpu_session_chat(session, argv[2], &gen, &result);
-	printf("\n");
-	if (status == LLMCPU_OK)
-		fprintf(stderr, "[%d tokens at %.1f tokens/s]\n", result.n_generated,
-		        result.decode_ms > 0 ? 1000.0 * result.n_generated / result.decode_ms : 0.0);
-	else fprintf(stderr, "error: %s\n", llmcpu_last_error());
-
-	llmcpu_session_free(session);
-	llmcpu_model_free(model);
-	return status == LLMCPU_OK ? 0 : 1;
+	return example_with_model(argv[1], chat, argv[2]);
 }
