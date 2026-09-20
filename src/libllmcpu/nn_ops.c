@@ -169,11 +169,12 @@ void llmcpu_gemv_bf16w_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_disp
 }
 
 /* The first largest of the four-row groups' values, with its row, over the groups [q0, q1). Scores are taken in row
- * order with a strict comparison: a tie goes to the lower row, and a -INFINITY or NaN score never wins. */
+ * order with a strict comparison: a tie goes to the lower row. `finite` is false once any score was NaN or infinite. */
 typedef struct argmax_local
 {
 	float bv;
 	int32_t bi;
+	bool finite;
 } argmax_local;
 
 typedef struct argmax_ctx
@@ -192,11 +193,13 @@ static void argmax_quads(const argmax_ctx* c, size_t q0, size_t q1, argmax_local
 	_Alignas(16) float s[4];
 	float bv = -INFINITY;
 	int32_t bi = -1;
+	bool finite = true;
 	const size_t group = c->cols * 4;
 	const uint16_t* W = c->W + q0 * group;
 	for (size_t q = q0; q < q1; ++q)
 	{
 		c->fn4(W, c->x, s);
+		finite = finite && isfinite(s[0]) && isfinite(s[1]) && isfinite(s[2]) && isfinite(s[3]);
 		const int32_t base = (int32_t)(q * 4);
 		if (s[0] > bv)
 		{
@@ -222,6 +225,7 @@ static void argmax_quads(const argmax_ctx* c, size_t q0, size_t q1, argmax_local
 	}
 	out->bv = bv;
 	out->bi = bi;
+	out->finite = finite;
 }
 
 static void argmax_task(void* arg, size_t i, uint32_t worker)
@@ -261,6 +265,7 @@ int32_t llmcpu_gemv_bf16w_argmax_f32x(const llmcpu_tensor* w, dd_view_f32 x, con
 		{
 			locals[k].bv = -INFINITY;
 			locals[k].bi = -1;
+			locals[k].finite = true;
 		}
 		if (c.n_tasks > 1)
 		{
@@ -275,6 +280,10 @@ int32_t llmcpu_gemv_bf16w_argmax_f32x(const llmcpu_tensor* w, dd_view_f32 x, con
 		float bv = -INFINITY;
 		for (size_t k = 0; k < c.n_tasks; ++k)
 		{
+			if (!locals[k].finite)
+			{
+				return -1;
+			}
 			if (locals[k].bi >= 0 && (best < 0 || locals[k].bv > bv))
 			{
 				bv = locals[k].bv;
@@ -288,13 +297,20 @@ int32_t llmcpu_gemv_bf16w_argmax_f32x(const llmcpu_tensor* w, dd_view_f32 x, con
 	LLMCPU_CHECK(scratch.len >= rows);
 	const dd_slice_f32 y = llmcpu_slice_f32_sub(scratch, 0, rows);
 	llmcpu_gemv_bf16w_f32x(w, x, d, y);
-	int32_t best = 0;
-	float bv = y.p[0];
-	for (size_t r = 1; r < rows; ++r)
+	return llmcpu_argmax_f32(llmcpu_slice_f32_view(y));
+}
+
+int32_t llmcpu_argmax_f32(dd_view_f32 y)
+{
+	int32_t best = -1;
+	for (size_t r = 0; r < y.len; ++r)
 	{
-		if (y.p[r] > bv)
+		if (!isfinite(y.p[r]))
 		{
-			bv = y.p[r];
+			return -1;
+		}
+		if (best < 0 || y.p[r] > y.p[best])
+		{
 			best = (int32_t)r;
 		}
 	}

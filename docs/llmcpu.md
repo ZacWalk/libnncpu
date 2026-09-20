@@ -67,8 +67,8 @@ linked subfolders.
   says what loads, and `llmcpu --inspect-model FILE` whether a file will.
 - **Where models are**: llmcpu looks in `./models`, `~/.lmstudio/models` and `~/models`. Downloads go to `./models`
   when that folder exists, else to `~/models`. Each catalogue URL pins a publisher revision; a download is written
-  beside its file as `.part`, checked for its size, SHA-256 and GGUF signature, and renamed onto the file. Run the same
-  command again to resume one that stopped. A catalogue name given to `-m` checks a downloaded copy the same way; a
+  beside its file as `.part`, renamed onto the file, and checked there for its size, SHA-256 and GGUF signature; a file
+  that fails is deleted. Run the same command again to resume one that stopped. A catalogue name given to `-m` checks a downloaded copy the same way; a
   path is used as it is.
 
 ## Using the app

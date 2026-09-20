@@ -8,6 +8,7 @@
 #include "native.h"
 
 #include "libdesktop/base.h"
+#include "libdesktop/sys/file.h"
 #include "libdesktop/sys/listing.h"
 #include "libdesktop/sys/path.h"
 #include "libdesktop/sys/time.h"
@@ -596,23 +597,46 @@ static bool app_on_download_progress(void* ctx, uint64_t done, uint64_t total)
 	return true;
 }
 
+/* Checks the file at path against e: its size, its SHA-256 and the GGUF magic. The file is held open throughout,
+ * letting others only read it, so that on Windows it cannot be written, replaced or deleted between the checks: they
+ * all see one file, and it is the one at path when this returns. (POSIX does not enforce sharing.) */
 static dd_status app_check_catalog_file(dd_string path, const app_catalog_entry* e, dd_error* error)
 {
-	dd_status status = DD_OK;
-	if (app_file_size(path) != e->bytes)
+	sys_open_mode mode;
+	sys_file guard;
+	uint64_t size = 0;
+	memset(&mode, 0, sizeof mode);
+	memset(&guard, 0, sizeof guard);
+	mode.access = SYS_ACCESS_READ;
+	mode.disposition = SYS_OPEN_EXISTING;
+	mode.share = SYS_SHARE_READ;
+	dd_status status = sys_file_open(path, mode, &guard, error);
+	if (status != DD_OK)
+	{
+		return status;
+	}
+	status = sys_file_size(&guard, &size, error);
+	if (status == DD_OK && size != e->bytes)
 	{
 		status = DD_MALFORMED;
 		(void)snprintf(error->text, sizeof error->text, "expected %" PRIu64 " bytes", e->bytes);
 	}
-	else
+	if (status == DD_OK)
 	{
 		status = web_file_verify_sha256(path, e->sha256, error);
-		if (status == DD_OK && !app_is_gguf(path))
+	}
+	if (status == DD_OK)
+	{
+		uint8_t magic[4];
+		size_t got = 0;
+		status = sys_file_read_at(&guard, 0, dd_slice_u8_make(magic, sizeof magic), &got, error);
+		if (status == DD_OK && (got != sizeof magic || memcmp(magic, "GGUF", sizeof magic) != 0))
 		{
 			status = DD_MALFORMED;
 			(void)snprintf(error->text, sizeof error->text, "not a GGUF file");
 		}
 	}
+	sys_file_close(&guard);
 	return status;
 }
 
@@ -694,74 +718,88 @@ static bool app_download_model_in(app_state* a, const app_catalog_entry* e, bool
 	memcpy(staged, path.p, path.len);
 	memcpy(staged + path.len, ".part", 6);
 	part = dd_string_make(staged, path.len + 5);
-	bool verified = false;
-	if (app_file_size(part) == e->bytes)
-	{
-		memset(&error, 0, sizeof error);
-		const dd_status checked = app_check_catalog_file(part, e, &error);
-		verified = checked == DD_OK;
-		if (!verified)
-		{
-			app_catalog_file_error(ui, part, checked, &error);
-			if (checked != DD_MALFORMED)
-			{
-				return false;
-			}
-			app_info(ui, "Restarting the staged download.");
-		}
-	}
-	if (!verified)
+	/* A whole staged file is published as it stands; a short one is resumed first. The check runs on the published file,
+	 * at path, after the rename: checking the staged file and then renaming it would let another writer change the
+	 * bytes between the two, and publish them as checked. A published file that fails the check is deleted, and a
+	 * staged file left by an earlier run is then downloaded once more from the start. */
+	for (int attempt = 0; attempt < 2; ++attempt)
 	{
 		app_progress bar;
-		app_download_meter meter;
-		memset(&meter, 0, sizeof meter);
-		app_progress_begin(&bar, ui, "Downloading ", e->file);
-		meter.bar = &bar;
-		meter.interrupt = &a->interrupt;
-		const dd_progress progress = {app_on_download_progress, &meter};
-		app_interrupt_begin(&a->interrupt, NULL); /* Ctrl-C stops the download instead of ending llmcpu */
-		const dd_status status = app_download(a, e->url, part, e->bytes, &progress, &why);
-		app_interrupt_end(&a->interrupt);
-		if (status != DD_OK)
+		const bool download = app_file_size(part) != e->bytes;
+		if (download)
 		{
-			app_progress_finish(&bar, "stopped");
-			if (status == DD_CANCELLED)
+			app_download_meter meter;
+			memset(&meter, 0, sizeof meter);
+			app_progress_begin(&bar, ui, "Downloading ", e->file);
+			meter.bar = &bar;
+			meter.interrupt = &a->interrupt;
+			const dd_progress progress = {app_on_download_progress, &meter};
+			app_interrupt_begin(&a->interrupt, NULL); /* Ctrl-C stops the download instead of ending llmcpu */
+			const dd_status status = app_download(a, e->url, part, e->bytes, &progress, &why);
+			app_interrupt_end(&a->interrupt);
+			if (status != DD_OK)
 			{
-				app_info(ui, "Download stopped. Run the same command again to resume it.");
+				app_progress_finish(&bar, "stopped");
+				if (status == DD_CANCELLED)
+				{
+					app_info(ui, "Download stopped. Run the same command again to resume it.");
+				}
+				else
+				{
+					const dd_string reason = dd_string_cstr(why.text);
+					(void)snprintf(message.text, sizeof message.text, "%.*s. Run the same command again to resume.",
+					               app_len(reason), app_ptr(reason));
+					app_error(ui, message.text);
+				}
+				return false;
 			}
-			else
+		}
+		memset(&error, 0, sizeof error);
+		const dd_status replaced = app_replace_file(part, path, &error);
+		if (replaced != DD_OK)
+		{
+			if (download)
 			{
-				const dd_string reason = dd_string_cstr(why.text);
-				(void)snprintf(message.text, sizeof message.text, "%.*s. Run the same command again to resume.",
-				               app_len(reason), app_ptr(reason));
-				app_error(ui, message.text);
+				app_progress_finish(&bar, "not saved");
 			}
+			(void)snprintf(message.text, sizeof message.text, "cannot replace '%.*s': %s", app_len(path), app_ptr(path),
+			               app_error_words(replaced, &error));
+			app_error(ui, message.text);
 			return false;
 		}
 		memset(&error, 0, sizeof error);
-		const dd_status checked = app_check_catalog_file(part, e, &error);
-		if (checked != DD_OK)
+		const dd_status checked = app_check_catalog_file(path, e, &error);
+		if (download)
 		{
-			app_progress_finish(&bar, "verification failed");
-			app_catalog_file_error(ui, part, checked, &error);
+			app_progress_finish(&bar, checked == DD_OK ? "done" : "verification failed");
+		}
+		if (checked == DD_OK)
+		{
+			const dd_string shown = app_shown_path(a, path, &a->scratch);
+			(void)snprintf(message.text, sizeof message.text, "Saved %.*s", app_len(shown), app_ptr(shown));
+			app_info(ui, message.text);
+			return app_path_set(out, path);
+		}
+		app_catalog_file_error(ui, path, checked, &error);
+		if (checked != DD_MALFORMED)
+		{
+			return false; /* the file stays, unverified, and is checked again before it is used */
+		}
+		dd_error delete_error = {0};
+		if (sys_path_delete(path, &delete_error) != DD_OK)
+		{
+			(void)snprintf(message.text, sizeof message.text, "cannot delete '%.*s': %s", app_len(path), app_ptr(path),
+			               app_error_words(DD_IO, &delete_error));
+			app_error(ui, message.text);
 			return false;
 		}
-		app_progress_finish(&bar, "done");
+		if (download)
+		{
+			return false;
+		}
+		app_info(ui, "Restarting the staged download.");
 	}
-	dd_error replace_error;
-	memset(&replace_error, 0, sizeof replace_error);
-	const dd_status replaced = app_replace_file(part, path, &replace_error);
-	if (replaced != DD_OK)
-	{
-		(void)snprintf(message.text, sizeof message.text, "cannot replace '%.*s': %s", app_len(path), app_ptr(path),
-		               app_error_words(replaced, &replace_error));
-		app_error(ui, message.text);
-		return false;
-	}
-	const dd_string shown = app_shown_path(a, path, &a->scratch);
-	(void)snprintf(message.text, sizeof message.text, "Saved %.*s", app_len(shown), app_ptr(shown));
-	app_info(ui, message.text);
-	return app_path_set(out, path);
+	return false;
 }
 
 /* Downloads e, as app_download_model_in does, giving its scratch back. */

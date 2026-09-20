@@ -78,6 +78,18 @@ static bool same_bits(const mlp_test_values* a, const mlp_test_values* b)
 	return a->len == b->len && memcmp(a->v, b->v, a->len * sizeof(float)) == 0;
 }
 
+static bool finite_all(const mlp_test_values* a)
+{
+	for (size_t k = 0; k < a->len; ++k)
+	{
+		if (!isfinite(a->v[k]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 /* A deterministic batch: values on a grid of 1/8 in [-1, 1), exact in binary32. */
 static mlp_test_values grid(size_t count, uint32_t salt)
 {
@@ -1165,11 +1177,13 @@ static void test_non_finite_gradient(dd_test* t)
 	const int32_t layers[] = {3, 4, 2};
 	const float bad_start[] = {NAN, 1.0f};
 	const float huge_start[] = {INFINITY, 1.0f};
+	const float vast_start[] = {1e30f, -1e30f};
 	const float fine_start[] = {1.0f, -1.0f};
 	mlp_model* m = create_plain(t, widths_of(layers, 3));
 	const mlp_test_values x = grid(3, 2);
 	const mlp_test_values bad = values_of(bad_start, 2);
 	const mlp_test_values huge = values_of(huge_start, 2);
+	const mlp_test_values vast = values_of(vast_start, 2);
 	const mlp_test_values fine = values_of(fine_start, 2);
 	mlp_test_values y = zeros(2);
 	if (m != NULL)
@@ -1191,9 +1205,19 @@ static void test_non_finite_gradient(dd_test* t)
 		DD_EXPECT_STATUS(t, DD_MALFORMED, mlp_step(m, NULL));
 		now = parameters_of(t, m);
 		DD_EXPECT(t, same_bits(&now, &before));
+		/* A finite gradient whose square overflows Adam's second moment is discarded the same way. */
+		DD_EXPECT(t, mlp_forward(m, view_of(&x), f32s(y.v, 2), NULL) == DD_OK &&
+		                 mlp_backward(m, view_of(&vast), NULL) == DD_OK);
+		now = gradients_of(t, m);
+		DD_EXPECT(t, finite_all(&now));
+		DD_EXPECT_STATUS(t, DD_MALFORMED, mlp_step(m, NULL));
+		now = parameters_of(t, m);
+		DD_EXPECT(t, same_bits(&now, &before));
+		now = gradients_of(t, m);
+		DD_EXPECT(t, same_bits(&now, &none));
 		DD_EXPECT(t, train(m, &x, &fine));
 		now = parameters_of(t, m);
-		DD_EXPECT(t, !same_bits(&now, &before));
+		DD_EXPECT(t, !same_bits(&now, &before) && finite_all(&now));
 	}
 	destroy(t, m);
 }
@@ -1317,6 +1341,15 @@ static void test_parameter_access(dd_test* t)
 	DD_EXPECT_OK(t, mlp_forward(m, f32v(values.v, 2), f32s(y.v, 1), NULL));
 	DD_EXPECT_OK(t, mlp_set_parameters(m, view_of(&values)));
 	{
+		const mlp_test_values now = parameters_of(t, m);
+		DD_EXPECT(t, same_bits(&now, &values));
+	}
+	{
+		mlp_test_values poisoned = values;
+		poisoned.v[count - 1] = NAN;
+		DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, mlp_set_parameters(m, view_of(&poisoned)));
+		poisoned.v[count - 1] = -INFINITY;
+		DD_EXPECT_STATUS(t, DD_INVALID_ARGUMENT, mlp_set_parameters(m, view_of(&poisoned)));
 		const mlp_test_values now = parameters_of(t, m);
 		DD_EXPECT(t, same_bits(&now, &values));
 	}
@@ -1540,17 +1573,20 @@ static void test_checkpoint_rejects(dd_test* t)
 	test_bytes_free(t, edited);
 
 	/* Edits a reader must catch even with a CRC that matches them. */
-	DD_EXPECT(t, resealed_refused(t, v, 4, 2, DD_UNSUPPORTED));              /* another version */
-	DD_EXPECT(t, resealed_refused_somehow(t, v, 8, 4));                      /* more layers than the file holds */
-	DD_EXPECT(t, resealed_refused(t, v, 8, 1, DD_MALFORMED));                /* one layer */
-	DD_EXPECT(t, resealed_refused(t, v, 12, 9, DD_MALFORMED));               /* no such activation */
-	DD_EXPECT(t, resealed_refused(t, v, 20, 5, DD_MALFORMED));               /* no such optimizer */
-	DD_EXPECT(t, resealed_refused(t, v, 20, 0, DD_MALFORMED));               /* SGD's state is shorter than Adam's */
-	DD_EXPECT(t, resealed_refused(t, v, 24, f32_bits(-1.0f), DD_MALFORMED)); /* a negative learning rate */
-	DD_EXPECT(t, resealed_refused(t, v, 28, f32_bits(1.0f), DD_MALFORMED));  /* beta1 of 1 */
-	DD_EXPECT(t, resealed_refused(t, v, 56, f32_bits(2.0f), DD_MALFORMED));  /* beta1's power above 1 */
-	DD_EXPECT(t, resealed_refused(t, v, 64, 0, DD_MALFORMED));               /* a layer of no units */
-	DD_EXPECT(t, resealed_refused(t, v, 68, 5, DD_TRUNCATED));               /* a wider layer than the file holds */
+	DD_EXPECT(t, resealed_refused(t, v, 4, 2, DD_UNSUPPORTED));                 /* another version */
+	DD_EXPECT(t, resealed_refused_somehow(t, v, 8, 4));                         /* more layers than the file holds */
+	DD_EXPECT(t, resealed_refused(t, v, 8, 1, DD_MALFORMED));                   /* one layer */
+	DD_EXPECT(t, resealed_refused(t, v, 12, 9, DD_MALFORMED));                  /* no such activation */
+	DD_EXPECT(t, resealed_refused(t, v, 20, 5, DD_MALFORMED));                  /* no such optimizer */
+	DD_EXPECT(t, resealed_refused(t, v, 20, 0, DD_MALFORMED));                  /* SGD's state is shorter than Adam's */
+	DD_EXPECT(t, resealed_refused(t, v, 24, f32_bits(-1.0f), DD_MALFORMED));    /* a negative learning rate */
+	DD_EXPECT(t, resealed_refused(t, v, 28, f32_bits(1.0f), DD_MALFORMED));     /* beta1 of 1 */
+	DD_EXPECT(t, resealed_refused(t, v, 56, f32_bits(2.0f), DD_MALFORMED));     /* beta1's power above 1 */
+	DD_EXPECT(t, resealed_refused(t, v, 64, 0, DD_MALFORMED));                  /* a layer of no units */
+	DD_EXPECT(t, resealed_refused(t, v, 68, 5, DD_TRUNCATED));                  /* a wider layer than the file holds */
+	DD_EXPECT(t, resealed_refused(t, v, 76, 0x7FC00000u, DD_MALFORMED));        /* a NaN weight */
+	DD_EXPECT(t, resealed_refused(t, v, v.len - 8, 0x7F800000u, DD_MALFORMED)); /* an infinite second moment */
+	DD_EXPECT(t, resealed_refused(t, v, v.len - 8, f32_bits(-1.0f), DD_MALFORMED)); /* a negative second moment */
 
 	/* The checkpoint itself still loads. */
 	out = NULL;

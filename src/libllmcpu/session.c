@@ -233,20 +233,6 @@ static void candidate_sort(llmcpu_slice_candidate c)
 	}
 }
 
-/* The token of the largest of the logits, the first of equals. */
-static llmcpu_token argmax_of(dd_view_f32 logits)
-{
-	size_t best = 0;
-	for (size_t i = 1; i < logits.len; ++i)
-	{
-		if (logits.p[i] > logits.p[best])
-		{
-			best = i;
-		}
-	}
-	return (llmcpu_token)best;
-}
-
 llmcpu_token llmcpu_session_sample_logits(llmcpu_session* s, dd_view_f32 logits, const llmcpu_sampler_params* p)
 {
 	const int32_t n_vocab = s->model->hparams.n_vocab;
@@ -254,6 +240,14 @@ llmcpu_token llmcpu_session_sample_logits(llmcpu_session* s, dd_view_f32 logits,
 	size_t n = 0;
 	const int32_t k = (p->top_k > 0 && p->top_k < n_vocab) ? p->top_k : n_vocab;
 	LLMCPU_CHECK(logits.len == (size_t)n_vocab && s->candidates.len >= logits.len);
+	/* Non-finite logits (from corrupt weights, or an overflow) have no order or probability to sample from. */
+	for (size_t i = 0; i < logits.len; ++i)
+	{
+		if (!isfinite(logits.p[i]))
+		{
+			return LLMCPU_TOKEN_NULL;
+		}
+	}
 	if (k < n_vocab)
 	{
 		/* The k best so far, in a heap whose root is the worst of them. */
@@ -284,9 +278,9 @@ llmcpu_token llmcpu_session_sample_logits(llmcpu_session* s, dd_view_f32 logits,
 		n = (size_t)n_vocab;
 	}
 	candidate_sort(candidates_first(s, n));
-	if (n == 0 || !isfinite(cand[0].logit))
+	if (n == 0)
 	{
-		return n == 0 ? 0 : cand[0].id;
+		return LLMCPU_TOKEN_NULL;
 	}
 
 	/* Probabilities at temperature 1, for the truncation rules. */
@@ -1262,6 +1256,12 @@ dd_view_f32 llmcpu_session_do_logits(llmcpu_session* s)
 	return llmcpu_slice_f32_view(s->logits);
 }
 
+static dd_status non_finite_logits(dd_error* error)
+{
+	return dd_fail(error, DD_MALFORMED,
+	               (dd_string)DD_STR("the model produced a NaN or infinite logit: its weights may be corrupt"));
+}
+
 /* The sampler as a call uses it: the greedy path for temperature zero, else the sampler over the logits. */
 static dd_status sample_token(llmcpu_session* s, const llmcpu_sampler_params* p, llmcpu_token* token, dd_error* error)
 {
@@ -1282,18 +1282,21 @@ static dd_status sample_token(llmcpu_session* s, const llmcpu_sampler_params* p,
 		/* The scratch receives raw (not soft-capped) logits, so it does not count as the session's afterwards. */
 		if (s->logits_valid)
 		{
-			*token = argmax_of(llmcpu_view_f32_sub(llmcpu_slice_f32_view(s->logits), 0, (size_t)n_vocab));
+			*token = llmcpu_argmax_f32(llmcpu_view_f32_sub(llmcpu_slice_f32_view(s->logits), 0, (size_t)n_vocab));
 		}
 		else
 		{
 			*token = llmcpu_model_argmax(s->model, llmcpu_slice_f32_view(s->hidden), s->cache.perf, s->logits);
 		}
-		return DD_OK;
 	}
-	ensure_logits(s);
-	*token = llmcpu_session_sample_logits(s, llmcpu_view_f32_sub(llmcpu_slice_f32_view(s->logits), 0, (size_t)n_vocab),
-	                                      p);
-	return DD_OK;
+	else
+	{
+		ensure_logits(s);
+		*token = llmcpu_session_sample_logits(s,
+		                                      llmcpu_view_f32_sub(llmcpu_slice_f32_view(s->logits), 0, (size_t)n_vocab),
+		                                      p);
+	}
+	return *token >= 0 ? DD_OK : non_finite_logits(error);
 }
 
 dd_status llmcpu_session_do_sample(llmcpu_session* s, const llmcpu_sampler_params* p, llmcpu_token* token,
@@ -1314,7 +1317,7 @@ typedef struct gen_run
 	text_stream thought;
 	llmcpu_thought_split split;
 	llmcpu_token next; /* the token a draft round sampled and has not emitted yet; -1 for none */
-	bool stopped;      /* a kept draft ended the reply */
+	bool stopped;      /* a draft round ended the reply: a kept guess stopped it, or a cancel did */
 } gen_run;
 
 /* Adds a generated token to the context (unevaluated, unless a draft round already evaluated it) and to the answer
@@ -1411,13 +1414,26 @@ static dd_status gen_speculate(gen_run* g, dd_error* error)
 	llmcpu_model_logits_batch(m, &s->cache, n + 1,
 	                          llmcpu_slice_f32_sub(s->verify_logits, 0, (size_t)(n + 1) * (size_t)n_vocab), !greedy);
 
-	/* Row a predicts the token after vt[a]. */
+	/* Row a predicts the token after vt[a]. A cancel is honoured before each token, as plain decoding does, so a round
+	 * never emits a kept guess after one. */
+	dd_status result = DD_OK;
 	int32_t a = 0;
 	for (;;)
 	{
+		if (cancelled(s))
+		{
+			g->r->stop = LLMCPU_STOP_CANCELLED;
+			g->stopped = true;
+			break;
+		}
 		const dd_view_f32 row = llmcpu_view_f32_sub(llmcpu_slice_f32_view(s->verify_logits),
 		                                            (size_t)a * (size_t)n_vocab, (size_t)n_vocab);
-		const llmcpu_token t = greedy ? argmax_of(row) : llmcpu_session_sample_logits(s, row, &g->p->sampler);
+		const llmcpu_token t = greedy ? llmcpu_argmax_f32(row) : llmcpu_session_sample_logits(s, row, &g->p->sampler);
+		if (t < 0)
+		{
+			result = non_finite_logits(error);
+			break;
+		}
 		if (a < n && t == vt[a + 1])
 		{
 			++a;
@@ -1440,11 +1456,11 @@ static dd_status gen_speculate(gen_run* g, dd_error* error)
 	{
 		(void)llmcpu_model_kv_rewind(&s->cache, 0);
 		s->have_hidden = false;
-		return DD_OK;
+		return result;
 	}
 	memcpy(s->hidden.p, s->cache.sx.p + (size_t)a * n_embd, n_embd * sizeof(float));
 	s->have_hidden = true;
-	return DD_OK;
+	return result;
 }
 
 dd_status llmcpu_session_do_generate(llmcpu_session* s, llmcpu_view_token prompt, const llmcpu_generate_params* p,

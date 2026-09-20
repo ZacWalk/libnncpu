@@ -384,7 +384,8 @@ typedef struct llmcpu_sampler_params
 llmcpu_sampler_params llmcpu_sampler_default_params(void);
 
 /* Chooses the token after the context, into *token; it is not added to the context. DD_INVALID_ARGUMENT for invalid
- * parameters, or when nothing has been evaluated. params may be null for the defaults. */
+ * parameters, or when nothing has been evaluated; DD_MALFORMED when the model gives a NaN or infinite logit, as
+ * corrupt weights do. params may be null for the defaults. */
 dd_status llmcpu_session_sample(llmcpu_session* session, const llmcpu_sampler_params* params, llmcpu_token* token,
                                 dd_error* error);
 
@@ -437,8 +438,9 @@ typedef struct llmcpu_generate_result
  * generates. Generated tokens join the context, so a later call carries on from them; when this call stopped part way
  * through a character (max_tokens, a cancel or a callback returning false), a later call with an empty prompt delivers
  * the rest of it. params may be null for the defaults, and result null when it is not wanted. Invalid sampler settings
- * are DD_INVALID_ARGUMENT. Cancelled while the prompt is being processed, it puts the context back and returns
- * DD_CANCELLED; cancelled while generating, it returns DD_OK with stop LLMCPU_STOP_CANCELLED. */
+ * are DD_INVALID_ARGUMENT, and a NaN or infinite logit DD_MALFORMED, as in llmcpu_session_sample(). Cancelled while
+ * the prompt is being processed, it puts the context back and returns DD_CANCELLED; cancelled while generating, it
+ * returns DD_OK with stop LLMCPU_STOP_CANCELLED and no token after the cancel. */
 dd_status llmcpu_session_generate(llmcpu_session* session, llmcpu_view_token prompt,
                                   const llmcpu_generate_params* params, llmcpu_generate_result* result,
                                   dd_error* error);

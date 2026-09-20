@@ -5,6 +5,7 @@
 #include "mlp_model.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -218,6 +219,21 @@ dd_status mlp_checkpoint_probe(dd_view_u8 bytes, mlp_checkpoint_head* head, dd_e
 	      head->beta2_power <= 1.0f))
 	{
 		return mlp_checkpoint_refuse(error, DD_MALFORMED, "mlp: the checkpoint's optimizer settings are out of range");
+	}
+	/* The parameters, then the first moments, then Adam's second moments: all finite, the second never negative, so
+	 * a model saved with a poisoned state does not come back to train on it. */
+	for (size_t v = 0; v < (shape.adam ? 3u : 2u); ++v)
+	{
+		for (size_t k = 0; k < shape.count; ++k)
+		{
+			const float x = mlp_read_f32(&r);
+			if (!isfinite(x) || (v == 2 && x < 0.0f))
+			{
+				return mlp_checkpoint_refuse(error, DD_MALFORMED,
+				                             v == 0 ? "mlp: a parameter in the checkpoint is not finite"
+				                                    : "mlp: the checkpoint's optimizer state is not finite");
+			}
+		}
 	}
 
 	head->shape = shape;

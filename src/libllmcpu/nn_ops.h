@@ -139,9 +139,12 @@ void llmcpu_delta_net_run(llmcpu_delta_net_batch job);
  * over d's threads. */
 void llmcpu_gemv_bf16w_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y);
 /* The index of the largest y[r] (the first one on a tie), computed without writing y. scratch holds rows floats; it is
- * used only for a shape the four-row kernel does not take. Returns -1 for an empty matrix. */
+ * used only for a shape the four-row kernel does not take. Returns -1 for an empty matrix, or when any y[r] is NaN or
+ * infinite: weights that make one cannot rank the rows. */
 int32_t llmcpu_gemv_bf16w_argmax_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_dispatch* d,
                                       dd_slice_f32 scratch);
+/* The index of the largest y[r] (the first one on a tie); -1 when y is empty or any y[r] is NaN or infinite. */
+int32_t llmcpu_argmax_f32(dd_view_f32 y);
 /* The same for Q8_0 and Q4_S weights (docs/design.md#weights has the layouts). Q4 adds the biases' term from xsum, the
  * per-32-block sums of x (llmcpu_block_sums_f32). */
 void llmcpu_gemv_q8_0_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y);

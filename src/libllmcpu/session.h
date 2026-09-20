@@ -145,7 +145,8 @@ dd_status llmcpu_session_do_translate(llmcpu_session* session, dd_string text, d
                                       llmcpu_generate_result* result, dd_error* error);
 
 /* Chooses a token from `logits` (n_vocab values, as the model gave them) with the sampler's rules, drawing from the
- * session's random stream once. The logits may be the session's own scratch. */
+ * session's random stream once. The logits may be the session's own scratch. LLMCPU_TOKEN_NULL, drawing nothing, when
+ * a logit is NaN or infinite. */
 llmcpu_token llmcpu_session_sample_logits(llmcpu_session* session, dd_view_f32 logits,
                                           const llmcpu_sampler_params* params);
 

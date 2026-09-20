@@ -262,6 +262,83 @@ void mlp_network_backward(mlp_model* model, dd_view_f32 output_gradients)
 	model->kept = 0;
 }
 
+/* Adam's constants for one step, with the bias corrections for the step's powers of beta1 and beta2. */
+typedef struct adam_terms
+{
+	float beta1;
+	float beta2;
+	float rest1;
+	float rest2;
+	float correction1;
+	float correction2;
+	float rate;
+	float epsilon;
+} adam_terms;
+
+static adam_terms adam_terms_of(const mlp_model* model, float beta1_power, float beta2_power)
+{
+	adam_terms a;
+	a.beta1 = model->beta1;
+	a.beta2 = model->beta2;
+	a.rest1 = 1.0f - a.beta1;
+	a.rest2 = 1.0f - a.beta2;
+	a.correction1 = 1.0f - beta1_power;
+	a.correction2 = 1.0f - beta2_power;
+	a.rate = model->learning_rate;
+	a.epsilon = model->epsilon;
+	return a;
+}
+
+/* One parameter's Adam update with its scaled gradient gk. */
+static void adam_update(const adam_terms* a, float gk, float* first, float* second, float* parameter)
+{
+	*first = a->beta1 * *first + a->rest1 * gk;
+	*second = a->beta2 * *second + a->rest2 * gk * gk;
+	*parameter -= a->rate * (*first / a->correction1) / (sqrtf(*second / a->correction2) + a->epsilon);
+}
+
+/* One parameter's momentum update with its scaled gradient gk. */
+static void momentum_update(const mlp_model* model, float gk, float* first, float* parameter)
+{
+	*first = model->momentum * *first - model->learning_rate * gk;
+	*parameter += *first;
+}
+
+/* Whether the step with these gradients, scaled, leaves every moment and parameter finite. Changes nothing. */
+static bool step_finite(mlp_model* model, dd_slice_f32 gradients, float scale)
+{
+	const dd_slice_f32 parameters = mlp_model_floats(model, model->parameters);
+	const dd_slice_f32 first = mlp_model_floats(model, model->first_moment);
+	if (model->optimizer == MLP_ADAM)
+	{
+		const dd_slice_f32 second = mlp_model_floats(model, model->second_moment);
+		const adam_terms a = adam_terms_of(model, model->beta1_power * model->beta1, model->beta2_power * model->beta2);
+		for (size_t k = 0; k < parameters.len; ++k)
+		{
+			float m = first.p[k];
+			float v = second.p[k];
+			float p = parameters.p[k];
+			adam_update(&a, gradients.p[k] * scale, &m, &v, &p);
+			if (!isfinite(m) || !isfinite(v) || !isfinite(p))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+	for (size_t k = 0; k < parameters.len; ++k)
+	{
+		float m = first.p[k];
+		float p = parameters.p[k];
+		momentum_update(model, gradients.p[k] * scale, &m, &p);
+		if (!isfinite(m) || !isfinite(p))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool mlp_network_step(mlp_model* model)
 {
 	if (model->pending == 0)
@@ -280,13 +357,8 @@ bool mlp_network_step(mlp_model* model)
 		squares += (double)gradients.p[k] * (double)gradients.p[k];
 	}
 	model->pending = 0;
-	if (!isfinite(squares))
-	{
-		memset(gradients.p, 0, gradients.len * sizeof(float));
-		return false;
-	}
 	float scale = 1.0f;
-	if (model->gradient_clip > 0.0f)
+	if (isfinite(squares) && model->gradient_clip > 0.0f)
 	{
 		const double norm = sqrt(squares);
 		if (norm > (double)model->gradient_clip)
@@ -294,40 +366,36 @@ bool mlp_network_step(mlp_model* model)
 			scale = (float)((double)model->gradient_clip / norm);
 		}
 	}
+	/* A finite mean can still overflow binary32 in the optimizer, as a square in Adam's second moment or in the step:
+	 * then the whole step is refused, as a mean that is not finite is, rather than poison the state for good. The
+	 * check makes the same updates the step does, so the step's arithmetic is unchanged. */
+	if (!isfinite(squares) || !step_finite(model, gradients, scale))
+	{
+		memset(gradients.p, 0, gradients.len * sizeof(float));
+		return false;
+	}
 
 	model->kept = 0;
 	++model->steps;
 	const dd_slice_f32 parameters = mlp_model_floats(model, model->parameters);
 	const dd_slice_f32 first = mlp_model_floats(model, model->first_moment);
-	const float rate = model->learning_rate;
 	if (model->optimizer == MLP_ADAM)
 	{
 		const dd_slice_f32 second = mlp_model_floats(model, model->second_moment);
 		model->beta1_power *= model->beta1;
 		model->beta2_power *= model->beta2;
-		const float beta1 = model->beta1;
-		const float beta2 = model->beta2;
-		const float rest1 = 1.0f - beta1;
-		const float rest2 = 1.0f - beta2;
-		const float correction1 = 1.0f - model->beta1_power;
-		const float correction2 = 1.0f - model->beta2_power;
-		const float epsilon = model->epsilon;
+		const adam_terms a = adam_terms_of(model, model->beta1_power, model->beta2_power);
 		for (size_t k = 0; k < parameters.len; ++k)
 		{
-			const float gk = gradients.p[k] * scale;
-			first.p[k] = beta1 * first.p[k] + rest1 * gk;
-			second.p[k] = beta2 * second.p[k] + rest2 * gk * gk;
-			parameters.p[k] -= rate * (first.p[k] / correction1) / (sqrtf(second.p[k] / correction2) + epsilon);
+			adam_update(&a, gradients.p[k] * scale, &first.p[k], &second.p[k], &parameters.p[k]);
 			gradients.p[k] = 0.0f;
 		}
 	}
 	else
 	{
-		const float momentum = model->momentum;
 		for (size_t k = 0; k < parameters.len; ++k)
 		{
-			first.p[k] = momentum * first.p[k] - rate * (gradients.p[k] * scale);
-			parameters.p[k] += first.p[k];
+			momentum_update(model, gradients.p[k] * scale, &first.p[k], &parameters.p[k]);
 			gradients.p[k] = 0.0f;
 		}
 	}

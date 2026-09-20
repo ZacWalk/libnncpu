@@ -50,7 +50,7 @@ With a compatible `libdesktop` beside this checkout:
 
 `./dd run` and `./dd download` do the same on Linux; the app itself is
 `exe/llmcpu` (`llmcpu-d` in Debug). Catalogue downloads are resumable and
-checked against a pinned SHA-256 before replacing a file. From your own
+checked against a pinned SHA-256 before they are used. From your own
 program (error checks left out; [examples/minimal.c](examples/minimal.c) has them):
 
 ```c

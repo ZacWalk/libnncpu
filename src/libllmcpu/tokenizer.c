@@ -7,6 +7,7 @@
 
 #include "runtime.h"
 
+#include <math.h>
 #include <string.h>
 
 /* No position: what a search answers when it finds nothing. */
@@ -1001,6 +1002,15 @@ static dd_status tok_analyze(const llmcpu_gguf* g, tok_analysis* a, dd_error* er
 		if (!tok_is_float_type(sc->arr.type))
 		{
 			return dd_fail(error, DD_MALFORMED, (dd_string)DD_STR("tokenizer.ggml.scores is not an array of floats"));
+		}
+		/* A NaN score has no order, so merge priorities would compare inconsistently: refuse it. */
+		llmcpu_gguf_cursor c = tok_cursor(sc->arr);
+		for (size_t i = 0; i < n; ++i)
+		{
+			if (isnan((float)tok_next(&c).f64))
+			{
+				return dd_fail(error, DD_MALFORMED, (dd_string)DD_STR("tokenizer.ggml.scores holds a NaN"));
+			}
 		}
 		a->n_scores = n;
 		a->scores = sc->arr;
