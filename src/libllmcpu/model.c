@@ -20,10 +20,7 @@ enum
 	LLMCPU_BLOCK_ALIGN = 16,
 	/* The decode runs in chunks of this many elements: a multiple of every block size in play (32 and 256), so no
 	 * source block straddles a chunk, and small enough that each task's F32 staging stays in L2. */
-	LLMCPU_DECODE_CHUNK = 256 * 64,
-	/* The most blocks of a Q4_S row the block-sum scratch of the gemv holds: cols <= 32768. A wider matrix loads as
-	 * Q8_0. */
-	LLMCPU_MAX_XSUM_BLOCKS = 1024
+	LLMCPU_DECODE_CHUNK = 256 * 64
 };
 
 /* ---- helpers --------------------------------------------------------------------------------------------------- */
@@ -268,6 +265,7 @@ typedef struct llmcpu_load
 	dd_dispatch dispatch; /* the config's */
 	llmcpu_model* m;
 	bool qwen;
+	bool qwen_moe; /* qwen35moe: every layer has a shared expert and routed ones */
 	size_t n_file; /* the file's tensors: every load consumes a distinct one */
 	llmcpu_load_item* items;
 	size_t n_items;
@@ -600,15 +598,11 @@ static bool load_tensor(llmcpu_load* L, dd_string name, llmcpu_load_role r, llmc
 	const uint64_t n_mats = stacked ? gt->ne[2] : 1;
 	const uint64_t n_per = n / n_mats;
 
-	/* The split layouts need whole 32-element blocks per row, and a Q4 row no wider than the gemv's block sums hold. */
+	/* The split layouts need whole 32-element blocks per row. */
 	llmcpu_weight_format fmt = L->fmt;
-	if (r != LLMCPU_LOAD_VECTOR && fmt != LLMCPU_WEIGHTS_BF16 && (gt->ne[0] % 32) != 0)
+	if (r != LLMCPU_LOAD_VECTOR && (gt->ne[0] % 32) != 0)
 	{
 		fmt = LLMCPU_WEIGHTS_BF16;
-	}
-	else if (r != LLMCPU_LOAD_VECTOR && fmt == LLMCPU_WEIGHTS_Q4 && gt->ne[0] / 32 > LLMCPU_MAX_XSUM_BLOCKS)
-	{
-		fmt = LLMCPU_WEIGHTS_Q8_0;
 	}
 
 	llmcpu_tensor* t = (llmcpu_tensor*)mb_take(L, sizeof *t, _Alignof(llmcpu_tensor));
@@ -802,9 +796,10 @@ static bool detect_arch(llmcpu_load* L)
 	{
 		h->arch_id = LLMCPU_ARCH_QWEN3;
 	}
-	else if (dd_string_eq(arch, (dd_string)DD_STR("qwen35")))
+	else if (dd_string_eq(arch, (dd_string)DD_STR("qwen35")) || dd_string_eq(arch, (dd_string)DD_STR("qwen35moe")))
 	{
 		h->arch_id = LLMCPU_ARCH_QWEN35;
+		L->qwen_moe = dd_string_eq(arch, (dd_string)DD_STR("qwen35moe"));
 	}
 	else if (dd_string_eq(arch, (dd_string)DD_STR("gemma-embedding")) ||
 	         dd_string_eq(arch, (dd_string)DD_STR("gemma-embedding2")))
@@ -834,24 +829,23 @@ static bool detect_arch(llmcpu_load* L)
 	{
 		return load_fail(
 			L, DD_UNSUPPORTED,
-			"the file is Qwen3.8-Flash-Next (qwen4exp), whose sparse attention, hyper-connections, n-gram "
-			"embeddings and 512 experts llmcpu does not implement; llmcpu runs Qwen's dense models (qwen2, "
-			"qwen3 and qwen35, which includes Qwen3.8-27B)");
+			"the file is a Qwen4 model (qwen4exp: Qwen4-35B-A3B or Qwen3.8-Flash-Next), whose sparse attention, "
+			"hyper-connections and n-gram embeddings llmcpu does not implement; llmcpu runs qwen2, qwen3, qwen35 "
+			"(which includes Qwen3.8-27B) and qwen35moe (Qwen3.6-35B-A3B)");
 	}
 	else if (dd_string_eq(arch, (dd_string)DD_STR("qwen2moe")) || dd_string_eq(arch, (dd_string)DD_STR("qwen3moe")) ||
-	         dd_string_eq(arch, (dd_string)DD_STR("qwen35moe")) || dd_string_eq(arch, (dd_string)DD_STR("qwen3next")))
+	         dd_string_eq(arch, (dd_string)DD_STR("qwen3next")))
 	{
 		snprintf(
 			text, sizeof text,
-			"the file is a mixture-of-experts Qwen model (%.*s); llmcpu runs Qwen's dense models (qwen2, qwen3 and "
-			"qwen35) and Gemma 4's experts only",
+			"the file is a mixture-of-experts Qwen model (%.*s); the experts llmcpu runs are qwen35moe's and Gemma 4's",
 			clip_len(arch), text_ptr(arch));
 		return load_fail(L, DD_UNSUPPORTED, text);
 	}
 	else
 	{
 		snprintf(text, sizeof text,
-		         "the file is a '%.*s' model; llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, "
+		         "the file is a '%.*s' model; llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, qwen35moe, "
 		         "gemma-embedding, gemma-embedding2 and gemma4-assistant drafters",
 		         clip_len(arch), text_ptr(arch));
 		return load_fail(L, DD_UNSUPPORTED, text);
@@ -869,13 +863,14 @@ static bool detect_arch(llmcpu_load* L)
 		return load_fail(L, DD_UNSUPPORTED, "the file is a Qwen text-embedding model, which llmcpu does not run");
 	}
 
-	/* Gemma 4's mixture of experts (a dense MLP plus routed experts) is the only one llmcpu runs. */
+	/* Only these two architectures' experts (a dense MLP plus routed experts) are implemented. */
 	int32_t n_expert = 0;
-	if (h->arch_id != LLMCPU_ARCH_GEMMA4 &&
+	if (h->arch_id != LLMCPU_ARCH_GEMMA4 && !L->qwen_moe &&
 	    ((kv_int(find_arch(g, arch, "expert_count"), &n_expert) && n_expert > 0) ||
 	     llmcpu_gguf_find_tensor(g, (dd_string)DD_STR("blk.0.ffn_gate_inp.weight")) != SIZE_MAX))
 	{
-		snprintf(text, sizeof text, "the file is a mixture-of-experts %.*s model; llmcpu runs Gemma 4's experts only",
+		snprintf(text, sizeof text,
+		         "the file is a mixture-of-experts %.*s model; the experts llmcpu runs are qwen35moe's and Gemma 4's",
 		         clip_len(arch), text_ptr(arch));
 		return load_fail(L, DD_UNSUPPORTED, text);
 	}
@@ -971,6 +966,15 @@ static bool read_hparams(llmcpu_load* L)
 	if (h->n_expert < 0)
 	{
 		h->n_expert = 0;
+	}
+	/* llama.cpp's convention: a missing scale, 0 and 1 all leave the routing weights alone. */
+	float weights_scale = 0.0f;
+	kv_float(find_arch(g, arch, "expert_weights_scale"), &weights_scale);
+	if (weights_scale != 0.0f && weights_scale != 1.0f)
+	{
+		snprintf(text, sizeof text, "the model scales its experts' weights by %g, which llmcpu does not do",
+		         (double)weights_scale);
+		return load_fail(L, DD_UNSUPPORTED, text);
 	}
 	kv_float(find_arch(g, arch, "final_logit_softcapping"), &h->final_logit_softcap);
 	kv_int(llmcpu_gguf_find_kv(g, (dd_string)DD_STR("general.file_type")), &h->file_type);
@@ -1328,12 +1332,16 @@ static bool resolve_layers(llmcpu_load* L)
 			}
 		}
 
-		if (ly->ffn_gate_inp != NULL || ly->ffn_gate_up_exps != NULL || ly->ffn_gate_exps != NULL ||
+		if (L->qwen_moe || ly->ffn_gate_inp != NULL || ly->ffn_gate_up_exps != NULL || ly->ffn_gate_exps != NULL ||
 		    ly->ffn_up_exps != NULL || ly->ffn_down_exps != NULL)
 		{
-			if (ly->ffn_gate_inp == NULL || ly->ffn_gate_inp_scale == NULL || ly->ffn_down_exps == NULL ||
+			const bool gemma_norms = ly->ffn_gate_inp_scale != NULL && ly->pre_ffw_norm_2 != NULL &&
+			                         ly->post_ffw_norm_1 != NULL && ly->post_ffw_norm_2 != NULL;
+			const bool any_gemma_norm = ly->ffn_gate_inp_scale != NULL || ly->pre_ffw_norm_2 != NULL ||
+			                            ly->post_ffw_norm_1 != NULL || ly->post_ffw_norm_2 != NULL;
+			if (ly->ffn_gate_inp == NULL || ly->ffn_down_exps == NULL ||
 			    !(ly->ffn_gate_up_exps != NULL || (ly->ffn_gate_exps != NULL && ly->ffn_up_exps != NULL)) ||
-			    ly->pre_ffw_norm_2 == NULL || ly->post_ffw_norm_1 == NULL || ly->post_ffw_norm_2 == NULL)
+			    !(L->qwen_moe ? ly->ffn_gate_inp_shexp != NULL && !any_gemma_norm : gemma_norms))
 			{
 				char text[128];
 				snprintf(text, sizeof text, "blk.%" PRId32 " has a mixture-of-experts layout llmcpu does not recognise",
@@ -1358,6 +1366,7 @@ static bool resolve_layers(llmcpu_load* L)
 				return load_fail(L, DD_MALFORMED, text);
 			}
 			if (!check_matrix(L, ly->ffn_gate_inp, "ffn_gate_inp", li, n_embd, n_expert) ||
+			    !check_vector(L, ly->ffn_gate_inp_shexp, "ffn_gate_inp_shexp", li, n_embd) ||
 			    !check_vector(L, ly->ffn_gate_inp_scale, "ffn_gate_inp.scale", li, n_embd) ||
 			    !check_experts(L, ly->ffn_gate_up_exps, "ffn_gate_up_exps", li, n_embd, 2 * n_ff_exp, n_expert) ||
 			    !check_experts(L, ly->ffn_gate_exps, "ffn_gate_exps", li, n_embd, n_ff_exp, n_expert) ||
@@ -1577,9 +1586,9 @@ static bool load_tensors(llmcpu_load* L)
 		    !load_blk(L, li, "layer_output_scale.weight", vec, &ly->layer_output_scale) ||
 		    !load_blk(L, li, "attn_q.weight", mat, &ly->attn_q) ||
 		    !load_blk(L, li, "attn_output.weight", mat, &ly->attn_output) ||
-		    !load_blk(L, li, "ffn_gate.weight", mat, &ly->ffn_gate) ||
-		    !load_blk(L, li, "ffn_up.weight", mat, &ly->ffn_up) ||
-		    !load_blk(L, li, "ffn_down.weight", mat, &ly->ffn_down) ||
+		    !load_blk(L, li, L->qwen_moe ? "ffn_gate_shexp.weight" : "ffn_gate.weight", mat, &ly->ffn_gate) ||
+		    !load_blk(L, li, L->qwen_moe ? "ffn_up_shexp.weight" : "ffn_up.weight", mat, &ly->ffn_up) ||
+		    !load_blk(L, li, L->qwen_moe ? "ffn_down_shexp.weight" : "ffn_down.weight", mat, &ly->ffn_down) ||
 		    !load_blk(L, li, "inp_gate.weight", mat, &ly->inp_gate) ||
 		    !load_blk(L, li, "proj.weight", mat, &ly->proj) ||
 		    !load_blk(L, li, "ffn_gate_inp.weight", vec, &ly->ffn_gate_inp) ||
@@ -1592,6 +1601,10 @@ static bool load_tensors(llmcpu_load* L)
 		    !load_blk(L, li, "pre_ffw_norm_2.weight", vec, &ly->pre_ffw_norm_2) ||
 		    !load_blk(L, li, "post_ffw_norm_1.weight", vec, &ly->post_ffw_norm_1) ||
 		    !load_blk(L, li, "post_ffw_norm_2.weight", vec, &ly->post_ffw_norm_2))
+		{
+			return false;
+		}
+		if (L->qwen_moe && !load_blk(L, li, "ffn_gate_inp_shexp.weight", vec, &ly->ffn_gate_inp_shexp))
 		{
 			return false;
 		}
@@ -2161,26 +2174,14 @@ void llmcpu_model_destroy(llmcpu_model* model, const dd_allocator* alloc)
 
 /* ---- the dtype dispatch of the gemv and the embedding rows ----------------------------------------------------- */
 
-void llmcpu_model_gemv(const llmcpu_tensor* T, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y)
+void llmcpu_model_gemv(const llmcpu_tensor* T, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 squant, dd_slice_f32 y)
 {
-	if (T->type == LLMCPU_TYPE_Q8_0)
+	if (T->type == LLMCPU_TYPE_BF16)
 	{
-		llmcpu_gemv_q8_0_f32x(T, x, d, y);
+		llmcpu_gemv_bf16w_f32x(T, x, d, y);
 		return;
 	}
-	if (T->type == LLMCPU_TYPE_Q4_S)
-	{
-		/* The per-block sums of x are shared by every row, so they are computed once here rather than inside the row
-		 * kernel. */
-		const size_t cols = (size_t)T->ne[0];
-		LLMCPU_CHECK(cols / 32 <= LLMCPU_MAX_XSUM_BLOCKS);
-		float xsum[LLMCPU_MAX_XSUM_BLOCKS];
-		const dd_slice_f32 sums = {xsum, cols / 32};
-		llmcpu_block_sums_f32(llmcpu_view_f32_sub(x, 0, cols), sums);
-		llmcpu_gemv_q4_s_f32x(T, x, llmcpu_slice_f32_view(sums), d, y);
-		return;
-	}
-	llmcpu_gemv_bf16w_f32x(T, x, d, y);
+	llmcpu_gemv_quant_batch(T, x, (size_t)T->ne[0], squant, d, y, (size_t)T->ne[1], 1);
 }
 
 void llmcpu_model_embed_row(const llmcpu_tensor* T, dd_slice_f32 y, llmcpu_token token, float scale)
@@ -2464,7 +2465,7 @@ static void kv_build(const llmcpu_model* m, const llmcpu_model_kv_plan* plan, kv
 	c->sple_contrib = kv_f32(lay, B * n_embd);
 	c->sple_inputs = kv_f32(lay, B * (ple_total > 1 ? ple_total : 1));
 	c->sple_proj = kv_f32(lay, m->per_layer_token_embd != NULL ? B * (ple_total > 1 ? ple_total : 1) : 0);
-	/* Q4 block sums: one run of cols/32 floats per batch slot, sized to the widest gemv input there will ever be. */
+	/* The int8 activations of a gemv, sized to the widest input there will ever be. */
 	size_t max_cols = n_embd;
 	if ((size_t)max_q_dim > max_cols)
 	{
@@ -2486,11 +2487,22 @@ static void kv_build(const llmcpu_model* m, const llmcpu_model_kv_plan* plan, kv
 	{
 		max_cols = v_dim;
 	}
+	if (2 * (size_t)h->n_embd_target > max_cols)
+	{
+		max_cols = 2 * (size_t)h->n_embd_target;
+	}
+	for (size_t i = 0; i < m->n_embd_proj; ++i)
+	{
+		if ((size_t)m->embd_proj[i]->ne[0] > max_cols)
+		{
+			max_cols = (size_t)m->embd_proj[i]->ne[0];
+		}
+	}
 	if (max_cols < 32)
 	{
 		max_cols = 32;
 	}
-	c->sxsum = kv_f32(lay, B * (max_cols / 32 + 1));
+	c->squant = kv_f32(lay, B * llmcpu_quant_floats(max_cols));
 	if (gated)
 	{
 		c->sq_gate = kv_f32(lay, B * 2 * (size_t)max_q_dim);
@@ -2521,8 +2533,7 @@ static void kv_build(const llmcpu_model* m, const llmcpu_model_kv_plan* plan, kv
 		c->smoe_rows = kv_f32(lay, B * n_embd);
 		c->smoe_down = kv_f32(lay, B * n_embd);
 		c->smoe_gate_up = kv_f32(lay, B * 2 * (size_t)max_ff_exp);
-		c->smoe_router = kv_f32(lay, n_embd);
-		c->smoe_probs = kv_f32(lay, (size_t)h->n_expert);
+		c->smoe_probs = kv_f32(lay, B * (size_t)h->n_expert);
 		c->smoe_weight = kv_f32(lay, B * k);
 		c->smoe_expert = kv_i32(lay, B * k);
 		c->smoe_pairs = kv_i32(lay, B);

@@ -80,9 +80,6 @@ void llmcpu_x64_xor_r32_r32(llmcpu_x64_emitter* e, llmcpu_gpr dst, llmcpu_gpr sr
 /* mov r64, r64   (REX.W 89 /r)   src may be extended (r8..r15); dst must be one of the low 8. */
 void llmcpu_x64_mov_r64_r64_srcext_ok(llmcpu_x64_emitter* e, llmcpu_gpr dst_low8, llmcpu_gpr src_any);
 
-/* mov r64, [base + disp8]   (REX.W 8B /r)   any dst, any base. */
-void llmcpu_x64_mov_r64_load_disp8(llmcpu_x64_emitter* e, llmcpu_gpr dst, llmcpu_gpr base, int8_t disp);
-
 /* ---- 64-bit arithmetic (low 8 GPR dst) ---- */
 
 /* add r64, imm8    (REX.W 83 /0 ib)   sign-extended 8-bit immediate. */

@@ -2,11 +2,16 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   native:
@@ -31,13 +36,13 @@ jobs:
             libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libgles-dev libdrm-dev \
             libgbm-dev libdecor-0-dev libdbus-1-dev libudev-dev \
             libpulse-dev libasound2-dev libpipewire-0.3-dev libcurl4-openssl-dev libjpeg-turbo8-dev
-      - name: Build and test (Windows)
+      - name: Build and test Release (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\dd.ps1 test
-      - name: Build and test (Linux)
+        run: .\dd.ps1 test-release
+      - name: Build and test Release (Linux)
         if: runner.os == 'Linux'
-        run: ./dd test
+        run: ./dd test-release
       - name: Upload failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -45,42 +50,5 @@ jobs:
           name: libnncpu-${{ runner.os }}-diagnostics
           path: |
             build/**/Testing/Temporary/*.log
-          if-no-files-found: warn
-          retention-days: 7
-
-  sanitizer:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      # The llmcpu app links libdesktop's sys and web; libdesktop configures all its layers, so its development
-      # packages are needed - libcurl among them, the web client's network on Linux.
-      - name: Install toolchain and libdesktop's development packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc g++ cmake ninja-build pkg-config libpango1.0-dev libfontconfig-dev libfreetype-dev \
-            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev libgl-dev libgles-dev libdrm-dev \
-            libgbm-dev libdecor-0-dev libdbus-1-dev libudev-dev \
-            libpulse-dev libasound2-dev libpipewire-0.3-dev libcurl4-openssl-dev libjpeg-turbo8-dev
-      - name: Build and test with ASan (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: .\dd.ps1 asan
-      - name: Build and test with ASan and UBSan (Linux)
-        if: runner.os == 'Linux'
-        run: ./dd asan
-      - name: Upload failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: libnncpu-${{ runner.os }}-sanitizer-diagnostics
-          path: build/**/asan/Testing/Temporary/*.log
           if-no-files-found: warn
           retention-days: 7

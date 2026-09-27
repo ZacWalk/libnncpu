@@ -77,33 +77,22 @@ static dd_view_f32 rope_factors(const llmcpu_model_layer* L)
 }
 
 /* n activation vectors at x_stride apart against one pass over T's weights; vector t of the result is the single-vector
- * gemv's bits. A Q4_S weight takes the block sums of each vector first, into xsum. */
+ * gemv's bits. A quantized weight takes the vectors in int8, in squant. */
 static void gemv_batch(const llmcpu_tensor* T, dd_view_f32 X, size_t x_stride, const dd_dispatch* d, dd_slice_f32 Y,
-                       size_t y_stride, size_t n, dd_slice_f32 xsum)
+                       size_t y_stride, size_t n, dd_slice_f32 squant)
 {
-	const size_t cols = (size_t)T->ne[0];
-	if (T->type == LLMCPU_TYPE_Q8_0)
+	if (T->type == LLMCPU_TYPE_BF16)
 	{
-		llmcpu_gemv_q8_0_f32x_batch(T, X, x_stride, d, Y, y_stride, (uint32_t)n);
+		llmcpu_gemv_bf16w_f32x_batch(T, X, x_stride, d, Y, y_stride, (uint32_t)n);
 		return;
 	}
-	if (T->type == LLMCPU_TYPE_Q4_S)
-	{
-		const size_t nblocks = cols / 32;
-		for (size_t t = 0; t < n; ++t)
-		{
-			llmcpu_block_sums_f32(llmcpu_view_f32_sub(X, t * x_stride, cols),
-			                      llmcpu_slice_f32_sub(xsum, t * nblocks, nblocks));
-		}
-		llmcpu_gemv_q4_s_f32x_batch(T, X, x_stride, llmcpu_slice_f32_view(xsum), nblocks, d, Y, y_stride, (uint32_t)n);
-		return;
-	}
-	llmcpu_gemv_bf16w_f32x_batch(T, X, x_stride, d, Y, y_stride, (uint32_t)n);
+	llmcpu_gemv_quant_batch(T, X, x_stride, squant, d, Y, y_stride, (uint32_t)n);
 }
 
-/* Gemma 4's routed experts for the n_tok tokens whose residual stream after attention is X. Leaves
- * post_ffw_norm_2(sum over the chosen experts of weight * expert(x)) in cache->smoe_out; the dense MLP beside it is the
- * shared expert. */
+/* The routed experts of a layer for n_tok tokens. Leaves the sum over the chosen experts of weight * expert(x) in
+ * cache->smoe_out; the dense MLP beside it is the shared expert. In Gemma 4's layout X is the residual stream after
+ * attention, which the router and the experts each norm, and the sum gets post_ffw_norm_2. In Qwen's X is the normed
+ * state, read as it is, and the shared expert's gate, sigmoid(ffn_gate_inp_shexp . x), is left in cache->smoe_in. */
 static void moe_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, const llmcpu_model_layer* L, dd_view_f32 X,
                         int32_t n_tok)
 {
@@ -115,32 +104,49 @@ static void moe_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, con
 	const size_t n_ff = (size_t)L->n_ff_exp;
 	const size_t n_embd_all = nt * n_embd;
 	const size_t gu_stride = 2 * n_ff;
-	const dd_slice_f32 xsum = cache->sxsum;
+	const dd_slice_f32 squant = cache->squant;
 	int32_t* chosen = cache->smoe_expert.p;
 	float* weight = cache->smoe_weight.p;
 	int32_t* pairs = cache->smoe_pairs.p;
 	uint64_t used[LLMCPU_MAX_EXPERTS / 64] = {0};
+	const bool qwen = L->ffn_gate_inp_shexp != NULL;
 	LLMCPU_CHECK(n_expert <= LLMCPU_MAX_EXPERTS && k > 0 && k <= n_expert);
 
-	// Router: softmax over rms_norm(x) / sqrt(n_embd) * scale against the F32 router weights, then the k most likely.
+	// Router: softmax over x (Gemma: rms_norm(x) / sqrt(n_embd) * scale) against the F32 router weights, then the k
+	// most likely.
 	{
 		const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
 		const dd_view_f32 router = f32_of(L->ffn_gate_inp, n_embd * n_expert);
-		const dd_view_f32 scale = f32_of(L->ffn_gate_inp_scale, n_embd);
 		const float inv_sqrt = 1.0f / sqrtf((float)n_embd);
-		const dd_slice_f32 r = llmcpu_slice_f32_sub(cache->smoe_router, 0, n_embd);
-		const dd_slice_f32 p = llmcpu_slice_f32_sub(cache->smoe_probs, 0, n_expert);
+		const dd_slice_f32 probs = llmcpu_slice_f32_sub(cache->smoe_probs, 0, nt * n_expert);
+		dd_view_f32 in = llmcpu_view_f32_sub(X, 0, n_embd_all);
 		for (size_t t = 0; t < nt; ++t)
 		{
-			llmcpu_rmsnorm_f32(r, llmcpu_view_f32_sub(X, t * n_embd, n_embd), h->rms_eps);
-			for (size_t i = 0; i < n_embd; ++i)
+			const dd_view_f32 x = llmcpu_view_f32_sub(X, t * n_embd, n_embd);
+			if (qwen)
 			{
-				r.p[i] *= inv_sqrt * scale.p[i];
+				const float g = llmcpu_dot_f32_simd(f32_of(L->ffn_gate_inp_shexp, n_embd), x);
+				cache->smoe_in.p[t] = 1.0f / (1.0f + expf(-g));
 			}
-			for (size_t e = 0; e < n_expert; ++e)
+			else
 			{
-				p.p[e] = llmcpu_dot_f32_simd(llmcpu_view_f32_sub(router, e * n_embd, n_embd), llmcpu_slice_f32_view(r));
+				const dd_view_f32 scale = f32_of(L->ffn_gate_inp_scale, n_embd);
+				const dd_slice_f32 r = llmcpu_slice_f32_sub(cache->smoe_in, t * n_embd, n_embd);
+				llmcpu_rmsnorm_f32(r, x, h->rms_eps);
+				for (size_t i = 0; i < n_embd; ++i)
+				{
+					r.p[i] *= inv_sqrt * scale.p[i];
+				}
 			}
+		}
+		if (!qwen)
+		{
+			in = llmcpu_view_f32_sub(llmcpu_slice_f32_view(cache->smoe_in), 0, n_embd_all);
+		}
+		llmcpu_gemv_f32_batch(router, n_expert, n_embd, in, n_embd, &m->dispatch, probs, n_expert, nt);
+		for (size_t t = 0; t < nt; ++t)
+		{
+			const dd_slice_f32 p = llmcpu_slice_f32_sub(probs, t * n_expert, n_expert);
 			llmcpu_softmax_f32_inplace(p);
 			const dd_slice_i32 idx = {chosen + t * k, k};
 			llmcpu_moe_top_k(llmcpu_slice_f32_view(p), idx, llmcpu_slice_f32_sub(cache->smoe_weight, t * k, k));
@@ -166,17 +172,20 @@ static void moe_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, con
 	}
 
 	const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
-	const dd_slice_f32 in = llmcpu_slice_f32_sub(cache->smoe_in, 0, n_embd_all);
 	const dd_slice_f32 out = llmcpu_slice_f32_sub(cache->smoe_out, 0, n_embd_all);
 	const dd_slice_f32 rows = llmcpu_slice_f32_sub(cache->smoe_rows, 0, n_embd_all);
 	const dd_slice_f32 gate_up = llmcpu_slice_f32_sub(cache->smoe_gate_up, 0, nt * gu_stride);
 	const dd_slice_f32 down = llmcpu_slice_f32_sub(cache->smoe_down, 0, n_embd_all);
-	const dd_view_f32 in_v = llmcpu_slice_f32_view(in);
 	const dd_view_f32 rows_v = llmcpu_slice_f32_view(rows);
 	const dd_view_f32 gate_up_v = llmcpu_slice_f32_view(gate_up);
 	const float* scales = L->ffn_down_exps_scale != NULL ? llmcpu_tensor_f32(L->ffn_down_exps_scale) : NULL;
-	llmcpu_rmsnorm_gamma_multi_f32(in, llmcpu_view_f32_sub(X, 0, n_embd_all), nt, n_embd,
-	                               f32_of(L->pre_ffw_norm_2, n_embd), h->rms_eps);
+	dd_view_f32 in_v = llmcpu_view_f32_sub(X, 0, n_embd_all);
+	if (!qwen)
+	{
+		const dd_slice_f32 in = llmcpu_slice_f32_sub(cache->smoe_in, 0, n_embd_all);
+		llmcpu_rmsnorm_gamma_multi_f32(in, in_v, nt, n_embd, f32_of(L->pre_ffw_norm_2, n_embd), h->rms_eps);
+		in_v = llmcpu_slice_f32_view(in);
+	}
 	zero_f32(out);
 
 	// Each chosen expert runs once, over every token that picked it, so its weights are streamed once per batch rather
@@ -205,24 +214,31 @@ static void moe_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, con
 		if (L->ffn_gate_up_exps != NULL)
 		{
 			const llmcpu_tensor W = llmcpu_tensor_expert_matrix(L->ffn_gate_up_exps, (int32_t)e);
-			gemv_batch(&W, rows_v, n_embd, &m->dispatch, gate_up, gu_stride, cnt, xsum);
+			gemv_batch(&W, rows_v, n_embd, &m->dispatch, gate_up, gu_stride, cnt, squant);
 		}
 		else
 		{
 			const llmcpu_tensor G = llmcpu_tensor_expert_matrix(L->ffn_gate_exps, (int32_t)e);
 			const llmcpu_tensor U = llmcpu_tensor_expert_matrix(L->ffn_up_exps, (int32_t)e);
-			gemv_batch(&G, rows_v, n_embd, &m->dispatch, gate_up, gu_stride, cnt, xsum);
+			gemv_batch(&G, rows_v, n_embd, &m->dispatch, gate_up, gu_stride, cnt, squant);
 			const dd_slice_f32 up_half = llmcpu_slice_f32_sub(gate_up, n_ff, gate_up.len - n_ff);
-			gemv_batch(&U, rows_v, n_embd, &m->dispatch, up_half, gu_stride, cnt, xsum);
+			gemv_batch(&U, rows_v, n_embd, &m->dispatch, up_half, gu_stride, cnt, squant);
 		}
 		for (size_t c = 0; c < cnt; ++c)
 		{
 			const dd_slice_f32 g = llmcpu_slice_f32_sub(gate_up, c * gu_stride, n_ff);
 			const dd_view_f32 up = llmcpu_view_f32_sub(gate_up_v, c * gu_stride + n_ff, n_ff);
-			llmcpu_gelu_mul_f32(g, llmcpu_slice_f32_view(g), up);
+			if (qwen)
+			{
+				llmcpu_swiglu_f32(g, llmcpu_slice_f32_view(g), up);
+			}
+			else
+			{
+				llmcpu_gelu_mul_f32(g, llmcpu_slice_f32_view(g), up);
+			}
 		}
 		const llmcpu_tensor D = llmcpu_tensor_expert_matrix(L->ffn_down_exps, (int32_t)e);
-		gemv_batch(&D, gate_up_v, gu_stride, &m->dispatch, down, n_embd, cnt, xsum);
+		gemv_batch(&D, gate_up_v, gu_stride, &m->dispatch, down, n_embd, cnt, squant);
 
 		const float s = scales != NULL ? scales[e] : 1.0f;
 		for (size_t c = 0; c < cnt; ++c)
@@ -237,8 +253,11 @@ static void moe_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, con
 			}
 		}
 	}
-	llmcpu_rmsnorm_gamma_multi_f32(out, llmcpu_slice_f32_view(out), nt, n_embd, f32_of(L->post_ffw_norm_2, n_embd),
-	                               h->rms_eps);
+	if (!qwen)
+	{
+		llmcpu_rmsnorm_gamma_multi_f32(out, llmcpu_slice_f32_view(out), nt, n_embd, f32_of(L->post_ffw_norm_2, n_embd),
+		                               h->rms_eps);
+	}
 	llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_MOE_EXPERTS, t0, n_used * expert_bytes);
 }
 
@@ -279,8 +298,8 @@ static void delta_net_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cach
 		const uint64_t wb = llmcpu_tensor_weight_bytes(L->ssm_qkv) + llmcpu_tensor_weight_bytes(L->ssm_gate) +
 		                    UINT64_C(2) * n_v * n_embd * sizeof(float);
 		gemv_batch(L->ssm_qkv, x, n_embd, &m->dispatch, llmcpu_slice_f32_sub(conv_in, hist * conv_dim, nt * conv_dim),
-		           conv_dim, nt, cache->sxsum);
-		gemv_batch(L->ssm_gate, x, n_embd, &m->dispatch, z, v_dim, nt, cache->sxsum);
+		           conv_dim, nt, cache->squant);
+		gemv_batch(L->ssm_gate, x, n_embd, &m->dispatch, z, v_dim, nt, cache->squant);
 		const dd_view_f32 wa = f32_of(L->ssm_alpha, n_v * n_embd);
 		const dd_view_f32 wbeta = f32_of(L->ssm_beta, n_v * n_embd);
 		for (size_t t = 0; t < nt; ++t)
@@ -347,7 +366,7 @@ static void delta_net_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cach
 	{
 		const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
 		gemv_batch(L->ssm_out, llmcpu_slice_f32_view(o), v_dim, &m->dispatch,
-		           llmcpu_slice_f32_sub(cache->snormed, 0, nt * n_embd), n_embd, nt, cache->sxsum);
+		           llmcpu_slice_f32_sub(cache->snormed, 0, nt * n_embd), n_embd, nt, cache->squant);
 		llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_DN_OUT, t0, llmcpu_tensor_weight_bytes(L->ssm_out));
 	}
 }
@@ -389,7 +408,7 @@ static void attention_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cach
 			// Each head's rows are its query, then its output gate.
 			const dd_slice_f32 qg = llmcpu_slice_f32_sub(cache->sq_gate, 0, nt * 2 * q_dim);
 			const dd_view_f32 qg_v = llmcpu_slice_f32_view(qg);
-			gemv_batch(L->attn_q, normed, n_embd, &m->dispatch, qg, 2 * q_dim, nt, cache->sxsum);
+			gemv_batch(L->attn_q, normed, n_embd, &m->dispatch, qg, 2 * q_dim, nt, cache->squant);
 			for (size_t r = 0; r < nt * n_head; ++r)
 			{
 				copy_f32(llmcpu_slice_f32_sub(q, r * head_dim, head_dim),
@@ -400,14 +419,14 @@ static void attention_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cach
 		}
 		else
 		{
-			gemv_batch(L->attn_q, normed, n_embd, &m->dispatch, q, q_dim, nt, cache->sxsum);
+			gemv_batch(L->attn_q, normed, n_embd, &m->dispatch, q, q_dim, nt, cache->squant);
 		}
 		if (!reuse_kv)
 		{
-			gemv_batch(L->attn_k, normed, n_embd, &m->dispatch, k, kv_dim, nt, cache->sxsum);
+			gemv_batch(L->attn_k, normed, n_embd, &m->dispatch, k, kv_dim, nt, cache->squant);
 			if (L->attn_v != NULL)
 			{
-				gemv_batch(L->attn_v, normed, n_embd, &m->dispatch, v, kv_dim, nt, cache->sxsum);
+				gemv_batch(L->attn_v, normed, n_embd, &m->dispatch, v, kv_dim, nt, cache->squant);
 			}
 			else // Gemma 4 global layers without v_proj: V is the raw K projection.
 			{
@@ -566,7 +585,7 @@ static void attention_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cach
 	{
 		const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
 		gemv_batch(L->attn_output, llmcpu_slice_f32_view(attn), q_dim, &m->dispatch,
-		           llmcpu_slice_f32_sub(cache->snormed, 0, nt * n_embd), n_embd, nt, cache->sxsum);
+		           llmcpu_slice_f32_sub(cache->snormed, 0, nt * n_embd), n_embd, nt, cache->squant);
 		llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_ATTN_OUT, t0, llmcpu_tensor_weight_bytes(L->attn_output));
 	}
 }
@@ -619,13 +638,20 @@ static void layer_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, i
 		llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_NORM, t0, 0);
 	}
 
+	// Qwen's experts read the normed state too, so they run before the dense MLP writes its output over it.
+	const bool qwen_moe = L->ffn_gate_inp_shexp != NULL;
+	if (qwen_moe)
+	{
+		moe_forward(m, cache, L, llmcpu_slice_f32_view(normed), n_tok);
+	}
+
 	const size_t n_ff = (size_t)L->n_ff;
 	const dd_slice_f32 gate = llmcpu_slice_f32_sub(cache->sgate, 0, nt * n_ff);
 	const dd_slice_f32 up = llmcpu_slice_f32_sub(cache->sup, 0, nt * n_ff);
 	{
 		const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
-		gemv_batch(L->ffn_gate, llmcpu_slice_f32_view(normed), n_embd, &m->dispatch, gate, n_ff, nt, cache->sxsum);
-		gemv_batch(L->ffn_up, llmcpu_slice_f32_view(normed), n_embd, &m->dispatch, up, n_ff, nt, cache->sxsum);
+		gemv_batch(L->ffn_gate, llmcpu_slice_f32_view(normed), n_embd, &m->dispatch, gate, n_ff, nt, cache->squant);
+		gemv_batch(L->ffn_up, llmcpu_slice_f32_view(normed), n_embd, &m->dispatch, up, n_ff, nt, cache->squant);
 		llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_FFN_GATE_UP, t0,
 		                llmcpu_tensor_weight_bytes(L->ffn_gate) + llmcpu_tensor_weight_bytes(L->ffn_up));
 	}
@@ -643,12 +669,25 @@ static void layer_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, i
 	}
 	{
 		const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
-		gemv_batch(L->ffn_down, llmcpu_slice_f32_view(gate), n_ff, &m->dispatch, normed, n_embd, nt, cache->sxsum);
+		gemv_batch(L->ffn_down, llmcpu_slice_f32_view(gate), n_ff, &m->dispatch, normed, n_embd, nt, cache->squant);
 		llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_FFN_DOWN, t0, llmcpu_tensor_weight_bytes(L->ffn_down));
 	}
 
-	// Gemma 4 MoE: the dense MLP above is the shared expert. Both halves are normalised on their own, then summed.
-	if (L->n_ff_exp > 0)
+	// Mixture of experts: the dense MLP above is the shared expert. Qwen gates its output with one value a token; Gemma
+	// normalises both halves on their own. Then they are summed.
+	if (qwen_moe)
+	{
+		for (size_t t = 0; t < nt; ++t)
+		{
+			const float g = cache->smoe_in.p[t];
+			for (size_t i = 0; i < n_embd; ++i)
+			{
+				normed.p[t * n_embd + i] *= g;
+			}
+		}
+		llmcpu_add_inplace_f32(normed, llmcpu_view_f32_sub(llmcpu_slice_f32_view(cache->smoe_out), 0, n_embd_all));
+	}
+	else if (L->n_ff_exp > 0)
 	{
 		{
 			const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
@@ -680,7 +719,7 @@ static void layer_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, i
 		const size_t ple_dim = (size_t)L->inp_gate->ne[1]; // [n_embd, ple_dim]
 		const size_t ple_total = (size_t)h->ple_dim * (size_t)h->n_layer;
 		const dd_slice_f32 g = llmcpu_slice_f32_sub(cache->sple_gate, 0, nt * ple_dim);
-		gemv_batch(L->inp_gate, llmcpu_slice_f32_view(X), n_embd, &m->dispatch, g, ple_dim, nt, cache->sxsum);
+		gemv_batch(L->inp_gate, llmcpu_slice_f32_view(X), n_embd, &m->dispatch, g, ple_dim, nt, cache->squant);
 		llmcpu_gelu_f32(g, llmcpu_slice_f32_view(g));
 		for (size_t t = 0; t < nt; ++t)
 		{
@@ -689,7 +728,7 @@ static void layer_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cache, i
 		}
 
 		const dd_slice_f32 contrib = llmcpu_slice_f32_sub(cache->sple_contrib, 0, n_embd_all);
-		gemv_batch(L->proj, llmcpu_slice_f32_view(g), ple_dim, &m->dispatch, contrib, n_embd, nt, cache->sxsum);
+		gemv_batch(L->proj, llmcpu_slice_f32_view(g), ple_dim, &m->dispatch, contrib, n_embd, nt, cache->squant);
 		if (L->post_norm != NULL)
 		{
 			llmcpu_rmsnorm_gamma_multi_f32(contrib, llmcpu_slice_f32_view(contrib), nt, n_embd,
@@ -813,7 +852,7 @@ dd_status llmcpu_model_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cac
 		}
 
 		gemv_batch(m->per_layer_model_proj, llmcpu_slice_f32_view(X), n_embd, &m->dispatch, bproj, ple_total, nt,
-		           cache->sxsum);
+		           cache->squant);
 
 		const float inv_sqrt_n_embd = 1.0f / sqrtf((float)n_embd);
 		for (size_t i = 0; i < nt * ple_total; ++i)
@@ -864,18 +903,18 @@ dd_view_f32 llmcpu_model_last_hidden(const llmcpu_model* m, const llmcpu_model_k
 	return llmcpu_view_f32_sub(llmcpu_slice_f32_view(cache->sx), (size_t)(n_tok - 1) * n_embd, n_embd);
 }
 
-void llmcpu_model_logits(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_perf* perf, dd_slice_f32 logits)
+void llmcpu_model_logits(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_model_kv_cache* cache, dd_slice_f32 logits)
 {
 	const llmcpu_tensor* lm_head = lm_head_of(m);
 	const size_t n_vocab = (size_t)m->hparams.n_vocab;
 	const dd_slice_f32 row = llmcpu_slice_f32_sub(logits, 0, n_vocab);
-	const uint64_t t0 = llmcpu_perf_begin(perf, &m->host);
-	llmcpu_model_gemv(lm_head, hidden, &m->dispatch, row);
+	const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
+	llmcpu_model_gemv(lm_head, hidden, &m->dispatch, cache->squant, row);
 	if (m->hparams.final_logit_softcap > 0)
 	{
 		llmcpu_softcap_f32(row, llmcpu_slice_f32_view(row), m->hparams.final_logit_softcap);
 	}
-	llmcpu_perf_end(perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
+	llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
 }
 
 void llmcpu_model_logits_batch(const llmcpu_model* m, llmcpu_model_kv_cache* cache, int32_t n, dd_slice_f32 logits,
@@ -887,7 +926,7 @@ void llmcpu_model_logits_batch(const llmcpu_model* m, llmcpu_model_kv_cache* cac
 	const size_t n_embd = (size_t)m->hparams.n_embd;
 	const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
 	gemv_batch(lm_head, llmcpu_slice_f32_view(cache->sx), n_embd, &m->dispatch, logits, n_vocab, (size_t)n,
-	           cache->sxsum);
+	           cache->squant);
 	llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
 	if (soft_cap && m->hparams.final_logit_softcap > 0)
 	{
@@ -899,10 +938,11 @@ void llmcpu_model_logits_batch(const llmcpu_model* m, llmcpu_model_kv_cache* cac
 	}
 }
 
-llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_perf* perf, dd_slice_f32 scratch)
+llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_model_kv_cache* cache,
+                                 dd_slice_f32 scratch)
 {
 	const llmcpu_tensor* lm_head = lm_head_of(m);
-	const uint64_t t0 = llmcpu_perf_begin(perf, &m->host);
+	const uint64_t t0 = llmcpu_perf_begin(cache->perf, &m->host);
 	llmcpu_token best = 0;
 	// BF16 streams the projection through a running argmax; the quantized formats write the logits (a ~1 MB pass, small
 	// next to the gemv).
@@ -913,10 +953,10 @@ llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmc
 	else
 	{
 		const size_t rows = (size_t)lm_head->ne[1];
-		llmcpu_model_gemv(lm_head, hidden, &m->dispatch, scratch);
+		llmcpu_model_gemv(lm_head, hidden, &m->dispatch, cache->squant, scratch);
 		best = llmcpu_argmax_f32(llmcpu_view_f32_sub(llmcpu_slice_f32_view(scratch), 0, rows));
 	}
-	llmcpu_perf_end(perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
+	llmcpu_perf_end(cache->perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
 	return best;
 }
 
@@ -940,7 +980,7 @@ llmcpu_token llmcpu_model_draft_step(const llmcpu_model* drafter, const llmcpu_m
 	llmcpu_model_embed_row(target->token_embd, llmcpu_slice_f32_sub(xh, 0, n_tgt), token, target->hparams.embd_scale);
 	copy_f32(llmcpu_slice_f32_sub(xh, n_tgt, n_tgt), llmcpu_view_f32_sub(h, 0, n_tgt));
 	const dd_slice_f32 x = llmcpu_slice_f32_sub(dcache->sx, 0, n_embd);
-	llmcpu_model_gemv(drafter->nextn_pre, llmcpu_slice_f32_view(xh), &drafter->dispatch, x);
+	llmcpu_model_gemv(drafter->nextn_pre, llmcpu_slice_f32_view(xh), &drafter->dispatch, dcache->squant, x);
 
 	// All steps of a round share the position of the first token. The drafter's layers take no per-layer inputs.
 	const dd_view_f32 no_ple = {NULL, 0};
@@ -950,10 +990,10 @@ llmcpu_token llmcpu_model_draft_step(const llmcpu_model* drafter, const llmcpu_m
 	}
 	llmcpu_rmsnorm_gamma_multi_f32(x, llmcpu_slice_f32_view(x), 1, n_embd, f32_of(drafter->output_norm, n_embd),
 	                               dh->rms_eps);
-	llmcpu_model_gemv(drafter->nextn_post, llmcpu_slice_f32_view(x), &drafter->dispatch, h_out);
+	llmcpu_model_gemv(drafter->nextn_post, llmcpu_slice_f32_view(x), &drafter->dispatch, dcache->squant, h_out);
 
 	const dd_slice_f32 logits = llmcpu_slice_f32_sub(dcache->sdraft_logits, 0, n_vocab);
-	llmcpu_model_gemv(lm_head, llmcpu_slice_f32_view(x), &drafter->dispatch, logits);
+	llmcpu_model_gemv(lm_head, llmcpu_slice_f32_view(x), &drafter->dispatch, dcache->squant, logits);
 	size_t best = 0;
 	for (size_t i = 1; i < n_vocab; ++i)
 	{
@@ -1115,7 +1155,7 @@ static dd_status embed_text(const llmcpu_model* m, dd_string text, dd_arena* are
 	llmcpu_model_pool(h->pooling, llmcpu_slice_f32_view(cache.sx), (int32_t)n_tok, h->n_embd, a);
 	for (size_t i = 0; i < m->n_embd_proj; ++i)
 	{
-		llmcpu_model_gemv(m->embd_proj[i], llmcpu_slice_f32_view(a), &m->dispatch, b);
+		llmcpu_model_gemv(m->embd_proj[i], llmcpu_slice_f32_view(a), &m->dispatch, cache.squant, b);
 		const dd_slice_f32 swap = a;
 		a = b;
 		b = swap;

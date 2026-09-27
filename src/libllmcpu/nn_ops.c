@@ -21,6 +21,8 @@ enum
 };
 /* A Gated DeltaNet batch's state work, in floats, from which its heads are shared out. */
 static const size_t llmcpu_par_min_delta_floats = (size_t)64 << 10;
+/* The products of an F32 gemv batch from which its rows are shared out. */
+static const size_t llmcpu_par_min_f32_products = (size_t)64 << 10;
 
 /* ---- dispatch ---------------------------------------------------------------------- */
 
@@ -317,136 +319,6 @@ int32_t llmcpu_argmax_f32(dd_view_f32 y)
 	return best;
 }
 
-/* ---- Q8_0 and Q4_S weights ---------------------------------------------------------- */
-
-typedef struct q8_gemv_ctx
-{
-	const int8_t* qs;
-	const uint16_t* scales;
-	const float* x;
-	float* y;
-	size_t cols;
-	size_t rows;
-	size_t n_tasks;
-	llmcpu_gemv_q8_0_1row_fn fn1;
-} q8_gemv_ctx;
-
-static void q8_gemv_rows(const q8_gemv_ctx* c, size_t r0, size_t r1)
-{
-	const size_t nblocks = c->cols / 32;
-	for (size_t r = r0; r < r1; ++r)
-	{
-		c->fn1(c->qs + r * c->cols, c->x, c->y + r, c->scales + r * nblocks);
-	}
-}
-
-static void q8_gemv_task(void* arg, size_t i, uint32_t worker)
-{
-	(void)worker;
-	const q8_gemv_ctx* c = arg;
-	size_t r0, r1;
-	split_range(c->rows, i, c->n_tasks, &r0, &r1);
-	q8_gemv_rows(c, r0, r1);
-}
-
-void llmcpu_gemv_q8_0_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y)
-{
-	const size_t rows = (size_t)w->ne[1];
-	const size_t cols = (size_t)w->ne[0];
-	LLMCPU_CHECK(w->type == LLMCPU_TYPE_Q8_0);
-	if (rows == 0 || cols == 0)
-	{
-		return;
-	}
-	LLMCPU_CHECK(cols % 32 == 0 && x.len >= cols && y.len >= rows && w->kernel[LLMCPU_KERNEL_ROW] != NULL);
-
-	q8_gemv_ctx c;
-	c.qs = w->data;
-	c.scales = q8_scales(w);
-	c.x = x.p;
-	c.y = y.p;
-	c.cols = cols;
-	c.rows = rows;
-	c.fn1 = (llmcpu_gemv_q8_0_1row_fn)w->kernel[LLMCPU_KERNEL_ROW];
-	c.n_tasks = tasks_for(d, rows, rows >= LLMCPU_PAR_MIN_DIM && cols >= LLMCPU_PAR_MIN_DIM);
-	if (c.n_tasks > 1)
-	{
-		llmcpu_run(d, c.n_tasks, q8_gemv_task, &c);
-	}
-	else
-	{
-		q8_gemv_rows(&c, 0, rows);
-	}
-}
-
-typedef struct q4_gemv_ctx
-{
-	const uint8_t* qs;
-	const uint16_t* scales;
-	const uint16_t* biases;
-	const float* x;
-	dd_view_f32 xsum;
-	float* y;
-	size_t cols;
-	size_t rows;
-	size_t n_tasks;
-	llmcpu_gemv_q4_s_1row_fn fn1;
-} q4_gemv_ctx;
-
-static void q4_gemv_rows(const q4_gemv_ctx* c, size_t r0, size_t r1)
-{
-	const size_t nblocks = c->cols / 32;
-	for (size_t r = r0; r < r1; ++r)
-	{
-		c->fn1(c->qs + r * (c->cols / 2), c->x, c->y + r, c->scales + r * nblocks);
-		const llmcpu_view_bf16 b = {c->biases + r * nblocks, nblocks};
-		c->y[r] += llmcpu_dot_bf16_f32_simd(b, c->xsum);
-	}
-}
-
-static void q4_gemv_task(void* arg, size_t i, uint32_t worker)
-{
-	(void)worker;
-	const q4_gemv_ctx* c = arg;
-	size_t r0, r1;
-	split_range(c->rows, i, c->n_tasks, &r0, &r1);
-	q4_gemv_rows(c, r0, r1);
-}
-
-void llmcpu_gemv_q4_s_f32x(const llmcpu_tensor* w, dd_view_f32 x, dd_view_f32 xsum, const dd_dispatch* d,
-                           dd_slice_f32 y)
-{
-	const size_t rows = (size_t)w->ne[1];
-	const size_t cols = (size_t)w->ne[0];
-	LLMCPU_CHECK(w->type == LLMCPU_TYPE_Q4_S);
-	if (rows == 0 || cols == 0)
-	{
-		return;
-	}
-	LLMCPU_CHECK(cols % 32 == 0 && x.len >= cols && xsum.len >= cols / 32 && y.len >= rows &&
-	             w->kernel[LLMCPU_KERNEL_ROW] != NULL);
-
-	q4_gemv_ctx c;
-	c.qs = w->data;
-	c.scales = q4_scales(w);
-	c.biases = q4_biases(w);
-	c.x = x.p;
-	c.xsum = xsum;
-	c.y = y.p;
-	c.cols = cols;
-	c.rows = rows;
-	c.fn1 = (llmcpu_gemv_q4_s_1row_fn)w->kernel[LLMCPU_KERNEL_ROW];
-	c.n_tasks = tasks_for(d, rows, rows >= LLMCPU_PAR_MIN_DIM && cols >= LLMCPU_PAR_MIN_DIM);
-	if (c.n_tasks > 1)
-	{
-		llmcpu_run(d, c.n_tasks, q4_gemv_task, &c);
-	}
-	else
-	{
-		q4_gemv_rows(&c, 0, rows);
-	}
-}
-
 /* ---- batched gemvs: one pass over the weights serves the batch ---------------------------- */
 
 typedef struct bf16_batch_ctx
@@ -533,208 +405,129 @@ void llmcpu_gemv_bf16w_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t 
 	}
 }
 
-typedef struct q8_batch_ctx
+/* ---- F32 weights ----------------------------------------------------------------------- */
+
+typedef struct f32_batch_ctx
 {
-	const int8_t* qs;
-	const uint16_t* scales;
-	dd_view_f32 X;
-	size_t x_stride;
-	dd_slice_f32 Y;
-	size_t y_stride;
-	size_t cols;
+	const float* W;
+	const float* X;
+	float* Y;
 	size_t rows;
+	size_t cols;
+	size_t x_stride;
+	size_t y_stride;
 	size_t n_batch;
 	size_t n_tasks;
-	llmcpu_gemv_q8_0_1row_fn fn1;
-	llmcpu_gemv_q8_0_3tok_fn fn3;
-} q8_batch_ctx;
+} f32_batch_ctx;
 
-static void q8_batch_rows(const q8_batch_ctx* c, size_t r0, size_t r1)
-{
-	const size_t nblocks = c->cols / 32;
-	const int8_t* qs = c->qs + r0 * c->cols;
-	const uint16_t* sc = c->scales + r0 * nblocks;
-	for (size_t r = r0; r < r1; ++r)
-	{
-		size_t n = 0;
-		for (; n + 3 <= c->n_batch; n += 3)
-		{
-			const float* xs[3] = {c->X.p + n * c->x_stride, c->X.p + (n + 1) * c->x_stride,
-			                      c->X.p + (n + 2) * c->x_stride};
-			float* ys[3] = {c->Y.p + n * c->y_stride + r, c->Y.p + (n + 1) * c->y_stride + r,
-			                c->Y.p + (n + 2) * c->y_stride + r};
-			c->fn3(qs, xs, ys, sc);
-		}
-		for (; n < c->n_batch; ++n)
-		{
-			c->fn1(qs, c->X.p + n * c->x_stride, c->Y.p + n * c->y_stride + r, sc);
-		}
-		qs += c->cols;
-		sc += nblocks;
-	}
-}
-
-static void q8_batch_task(void* arg, size_t i, uint32_t worker)
+static void f32_batch_task(void* arg, size_t i, uint32_t worker)
 {
 	(void)worker;
-	const q8_batch_ctx* c = arg;
+	const f32_batch_ctx* c = arg;
 	size_t r0, r1;
 	split_range(c->rows, i, c->n_tasks, &r0, &r1);
-	q8_batch_rows(c, r0, r1);
+	for (size_t r = r0; r < r1; ++r)
+	{
+		const dd_view_f32 row = {c->W + r * c->cols, c->cols};
+		for (size_t t = 0; t < c->n_batch; ++t)
+		{
+			c->Y[t * c->y_stride + r] = llmcpu_dot_f32_simd(row, (dd_view_f32){c->X + t * c->x_stride, c->cols});
+		}
+	}
 }
 
-void llmcpu_gemv_q8_0_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, const dd_dispatch* d,
-                                 dd_slice_f32 Y, size_t y_stride, uint32_t n_batch)
+void llmcpu_gemv_f32_batch(dd_view_f32 W, size_t rows, size_t cols, dd_view_f32 X, size_t x_stride,
+                           const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride, size_t n_batch)
 {
-	const size_t rows = (size_t)w->ne[1];
-	const size_t cols = (size_t)w->ne[0];
-	LLMCPU_CHECK(w->type == LLMCPU_TYPE_Q8_0);
-	if (rows == 0 || cols == 0 || n_batch == 0)
+	if (rows == 0 || n_batch == 0)
 	{
 		return;
 	}
-	if (n_batch == 1)
-	{
-		llmcpu_gemv_q8_0_f32x(w, llmcpu_view_f32_sub(X, 0, cols), d, llmcpu_slice_f32_sub(Y, 0, rows));
-		return;
-	}
-	LLMCPU_CHECK(cols % 32 == 0 && batch_extent(n_batch, x_stride, cols) <= X.len &&
-	             batch_extent(n_batch, y_stride, rows) <= Y.len && w->kernel[LLMCPU_KERNEL_ROW] != NULL &&
-	             w->kernel[LLMCPU_KERNEL_TOK3] != NULL);
-
-	q8_batch_ctx c;
-	c.qs = w->data;
-	c.scales = q8_scales(w);
-	c.X = X;
-	c.x_stride = x_stride;
-	c.Y = Y;
-	c.y_stride = y_stride;
-	c.cols = cols;
-	c.rows = rows;
-	c.n_batch = n_batch;
-	c.n_tasks = tasks_for(d, rows, rows >= LLMCPU_PAR_MIN_BATCH_ROWS && cols >= 256);
-	c.fn1 = (llmcpu_gemv_q8_0_1row_fn)w->kernel[LLMCPU_KERNEL_ROW];
-	c.fn3 = (llmcpu_gemv_q8_0_3tok_fn)w->kernel[LLMCPU_KERNEL_TOK3];
+	LLMCPU_CHECK(batch_extent(rows, cols, cols) <= W.len && batch_extent(n_batch, x_stride, cols) <= X.len &&
+	             batch_extent(n_batch, y_stride, rows) <= Y.len);
+	f32_batch_ctx c = {W.p, X.p, Y.p, rows, cols, x_stride, y_stride, n_batch, 1};
+	c.n_tasks = tasks_for(d, rows, W.len >= llmcpu_par_min_f32_products / n_batch);
 	if (c.n_tasks > 1)
 	{
-		llmcpu_run(d, c.n_tasks, q8_batch_task, &c);
+		llmcpu_run(d, c.n_tasks, f32_batch_task, &c);
 	}
 	else
 	{
-		q8_batch_rows(&c, 0, rows);
+		f32_batch_task(&c, 0, 0);
 	}
 }
 
-typedef struct q4_batch_ctx
+/* ---- Q8_0 and Q4_S weights ------------------------------------------------------------ */
+
+size_t llmcpu_quant_floats(size_t cols)
 {
-	const uint8_t* qs;
-	const uint16_t* scales;
-	const uint16_t* biases;
-	dd_view_f32 X;
-	size_t x_stride;
-	dd_view_f32 XSUM;
-	size_t xsum_stride;
-	dd_slice_f32 Y;
-	size_t y_stride;
-	size_t cols;
-	size_t rows;
-	size_t n_batch;
+	return cols / sizeof(float) + 2 * (cols / 32);
+}
+
+typedef struct quant_gemv_ctx
+{
+	llmcpu_quant_job job;
+	size_t groups; /* the eight-row groups shared out */
 	size_t n_tasks;
-	llmcpu_gemv_q4_s_1row_fn fn1;
-	llmcpu_gemv_q4_s_3tok_fn fn3;
-} q4_batch_ctx;
+} quant_gemv_ctx;
 
-static void q4_batch_rows(const q4_batch_ctx* c, size_t r0, size_t r1)
-{
-	const size_t nblocks = c->cols / 32;
-	const size_t qs_stride = c->cols / 2;
-	const uint8_t* qs = c->qs + r0 * qs_stride;
-	const uint16_t* sc = c->scales + r0 * nblocks;
-	const uint16_t* bi = c->biases + r0 * nblocks;
-	for (size_t r = r0; r < r1; ++r)
-	{
-		size_t n = 0;
-		for (; n + 3 <= c->n_batch; n += 3)
-		{
-			const float* xs[3] = {c->X.p + n * c->x_stride, c->X.p + (n + 1) * c->x_stride,
-			                      c->X.p + (n + 2) * c->x_stride};
-			float* ys[3] = {c->Y.p + n * c->y_stride + r, c->Y.p + (n + 1) * c->y_stride + r,
-			                c->Y.p + (n + 2) * c->y_stride + r};
-			c->fn3(qs, xs, ys, sc);
-			for (size_t t = 0; t < 3; ++t)
-			{
-				const llmcpu_view_bf16 b = {bi, nblocks};
-				const dd_view_f32 xsum = llmcpu_view_f32_sub(c->XSUM, (n + t) * c->xsum_stride, nblocks);
-				*ys[t] += llmcpu_dot_bf16_f32_simd(b, xsum);
-			}
-		}
-		for (; n < c->n_batch; ++n)
-		{
-			float* yp = c->Y.p + n * c->y_stride + r;
-			c->fn1(qs, c->X.p + n * c->x_stride, yp, sc);
-			const llmcpu_view_bf16 b = {bi, nblocks};
-			*yp += llmcpu_dot_bf16_f32_simd(b, llmcpu_view_f32_sub(c->XSUM, n * c->xsum_stride, nblocks));
-		}
-		qs += qs_stride;
-		sc += nblocks;
-		bi += nblocks;
-	}
-}
-
-static void q4_batch_task(void* arg, size_t i, uint32_t worker)
+static void quant_gemv_task(void* arg, size_t i, uint32_t worker)
 {
 	(void)worker;
-	const q4_batch_ctx* c = arg;
-	size_t r0, r1;
-	split_range(c->rows, i, c->n_tasks, &r0, &r1);
-	q4_batch_rows(c, r0, r1);
+	const quant_gemv_ctx* c = arg;
+	size_t g0, g1;
+	split_range(c->groups, i, c->n_tasks, &g0, &g1);
+	llmcpu_quant_gemv_groups(&c->job, g0, g1);
 }
 
-void llmcpu_gemv_q4_s_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, dd_view_f32 XSUM,
-                                 size_t xsum_stride, const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride,
-                                 uint32_t n_batch)
+void llmcpu_gemv_quant_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, dd_slice_f32 scratch,
+                             const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride, uint32_t n_batch)
 {
 	const size_t rows = (size_t)w->ne[1];
 	const size_t cols = (size_t)w->ne[0];
-	LLMCPU_CHECK(w->type == LLMCPU_TYPE_Q4_S);
-	if (rows == 0 || cols == 0 || n_batch == 0)
+	const size_t nblocks = cols / 32;
+	const size_t n = n_batch;
+	const bool q4 = w->type == LLMCPU_TYPE_Q4_S;
+	LLMCPU_CHECK(q4 || w->type == LLMCPU_TYPE_Q8_0);
+	if (rows == 0 || cols == 0 || n == 0)
 	{
 		return;
 	}
-	if (n_batch == 1)
-	{
-		llmcpu_gemv_q4_s_f32x(w, llmcpu_view_f32_sub(X, 0, cols), llmcpu_view_f32_sub(XSUM, 0, cols / 32), d,
-		                      llmcpu_slice_f32_sub(Y, 0, rows));
-		return;
-	}
-	LLMCPU_CHECK(cols % 32 == 0 && batch_extent(n_batch, x_stride, cols) <= X.len &&
-	             batch_extent(n_batch, xsum_stride, cols / 32) <= XSUM.len &&
-	             batch_extent(n_batch, y_stride, rows) <= Y.len && w->kernel[LLMCPU_KERNEL_ROW] != NULL &&
-	             w->kernel[LLMCPU_KERNEL_TOK3] != NULL);
+	LLMCPU_CHECK(cols % 32 == 0 && batch_extent(n, x_stride, cols) <= X.len &&
+	             batch_extent(n, y_stride, rows) <= Y.len && scratch.len / n >= llmcpu_quant_floats(cols));
 
-	q4_batch_ctx c;
-	c.qs = w->data;
-	c.scales = q4_scales(w);
-	c.biases = q4_biases(w);
-	c.X = X;
-	c.x_stride = x_stride;
-	c.XSUM = XSUM;
-	c.xsum_stride = xsum_stride;
-	c.Y = Y;
-	c.y_stride = y_stride;
-	c.cols = cols;
-	c.rows = rows;
-	c.n_batch = n_batch;
-	c.n_tasks = tasks_for(d, rows, rows >= LLMCPU_PAR_MIN_BATCH_ROWS && cols >= 256);
-	c.fn1 = (llmcpu_gemv_q4_s_1row_fn)w->kernel[LLMCPU_KERNEL_ROW];
-	c.fn3 = (llmcpu_gemv_q4_s_3tok_fn)w->kernel[LLMCPU_KERNEL_TOK3];
+	/* The scratch holds every vector's block scales, then their sums, then their int8 values. */
+	float* scales = scratch.p;
+	float* sums = scales + n * nblocks;
+	int8_t* values = (int8_t*)(sums + n * nblocks);
+	for (size_t t = 0; t < n; ++t)
+	{
+		llmcpu_quantize_x(llmcpu_view_f32_sub(X, t * x_stride, cols), values + t * cols, scales + t * nblocks,
+		                  q4 ? sums + t * nblocks : NULL);
+	}
+
+	quant_gemv_ctx c;
+	c.job.qs = w->data;
+	c.job.scales = q4 ? q4_scales(w) : q8_scales(w);
+	c.job.biases = q4 ? q4_biases(w) : NULL;
+	c.job.rows = rows;
+	c.job.cols = cols;
+	c.job.x = values;
+	c.job.x_scales = scales;
+	c.job.x_sums = sums;
+	c.job.y = Y.p;
+	c.job.y_stride = y_stride;
+	c.job.n_batch = n;
+	c.groups = (rows + 7) / 8;
+	const size_t par_rows = n == 1 ? (size_t)LLMCPU_PAR_MIN_DIM : (size_t)LLMCPU_PAR_MIN_BATCH_ROWS;
+	c.n_tasks = tasks_for(d, c.groups, rows >= par_rows && cols >= LLMCPU_PAR_MIN_DIM);
 	if (c.n_tasks > 1)
 	{
-		llmcpu_run(d, c.n_tasks, q4_batch_task, &c);
+		llmcpu_run(d, c.n_tasks, quant_gemv_task, &c);
 	}
 	else
 	{
-		q4_batch_rows(&c, 0, rows);
+		llmcpu_quant_gemv_groups(&c.job, 0, c.groups);
 	}
 }
 

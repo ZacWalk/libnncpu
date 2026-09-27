@@ -27,22 +27,18 @@
 
 typedef enum llmcpu_jit_family
 {
-	LLMCPU_JIT_DOT_F32 = 0,         /* keyed as (0, 0): the length is a run-time argument */
-	LLMCPU_JIT_GEMV_F32 = 1,        /* keyed by (rows, cols) */
-	LLMCPU_JIT_GEMV_BF16W = 2,      /* keyed by (rows, cols), any rows */
-	LLMCPU_JIT_GEMV_BF16W_4ROW = 3, /* keyed by (rows, cols), rows a multiple of 4 */
-	LLMCPU_JIT_GEMV_Q8_0_1ROW = 4,  /* keyed as (0, cols) */
-	LLMCPU_JIT_GEMV_Q8_0_3TOK = 5,  /* keyed as (0, cols) */
-	LLMCPU_JIT_GEMV_Q4_S_1ROW = 6,  /* keyed as (0, cols) */
-	LLMCPU_JIT_GEMV_Q4_S_3TOK = 7   /* keyed as (0, cols) */
+	LLMCPU_JIT_DOT_F32 = 0,        /* keyed as (0, 0): the length is a run-time argument */
+	LLMCPU_JIT_GEMV_F32 = 1,       /* keyed by (rows, cols) */
+	LLMCPU_JIT_GEMV_BF16W = 2,     /* keyed by (rows, cols), any rows */
+	LLMCPU_JIT_GEMV_BF16W_4ROW = 3 /* keyed by (rows, cols), rows a multiple of 4 */
 } llmcpu_jit_family;
 
 enum
 {
-	LLMCPU_JIT_FAMILY_COUNT = 8
+	LLMCPU_JIT_FAMILY_COUNT = 4
 };
 
-/* The most bytes a kernel takes: the largest is 589. A region of n kernels is n of these, so it always holds them. */
+/* Room for one kernel: a region of n kernels is n of these. One that needed more would be refused with DD_LIMIT. */
 enum
 {
 	LLMCPU_JIT_KERNEL_MAX = 1024
@@ -114,10 +110,9 @@ size_t llmcpu_jit_cache_bytes(size_t capacity);
 dd_status llmcpu_jit_cache_init(llmcpu_jit_cache* cache, const llmcpu_host* host, size_t capacity, dd_arena* arena,
                                 dd_error* error);
 
-/* Emits the kernel for (family, rows, cols), after the others, unless the cache holds its key. rows is ignored by the
- * families keyed as (0, cols), and both by LLMCPU_JIT_DOT_F32. Fails, leaving the cache as it was, when the shape is
- * not one the family takes, the table is full, or the region has no room. Fails with DD_INVALID_ARGUMENT after
- * the seal. */
+/* Emits the kernel for (family, rows, cols), after the others, unless the cache holds its key. LLMCPU_JIT_DOT_F32
+ * ignores rows and cols. Fails, leaving the cache as it was, when the shape is not one the family takes, the table is
+ * full, or the region has no room. Fails with DD_INVALID_ARGUMENT after the seal. */
 dd_status llmcpu_jit_ensure(llmcpu_jit_cache* cache, llmcpu_jit_family family, uint32_t rows, uint32_t cols,
                             dd_error* error);
 
@@ -125,12 +120,11 @@ dd_status llmcpu_jit_ensure(llmcpu_jit_cache* cache, llmcpu_jit_family family, u
 llmcpu_kernel_fn llmcpu_jit_find(const llmcpu_jit_cache* cache, llmcpu_jit_family family, uint32_t rows, uint32_t cols);
 
 /* Fills kernel_out with the kernels a weight of `type` and shape rows x cols is called with, emitting those the
- * cache lacks: LLMCPU_KERNEL_ROW, LLMCPU_KERNEL_ROW4 and LLMCPU_KERNEL_TOK3 (runtime.h). A slot the type does not use
- * is NULL: all three for F32 and the other types, for an empty matrix, and for a BF16 row length that is not a multiple
- * of 8 (those run the scalar path). A quantised row length that is not a multiple of 32 is DD_MALFORMED, and a
- * dimension above LLMCPU_JIT_MAX_DIM is DD_UNSUPPORTED. A kernel with no room in the table or the region
- * is DD_LIMIT. kernel_out is written only on success. Fails with DD_INVALID_ARGUMENT after the
- * seal. */
+ * cache lacks: LLMCPU_KERNEL_ROW and LLMCPU_KERNEL_ROW4 (runtime.h). A slot the type does not use is NULL: both for
+ * every type but BF16, for an empty matrix, and for a BF16 row length that is not a multiple of 8 (that runs the scalar
+ * path). A quantised row length that is not a multiple of 32 is DD_MALFORMED, and a dimension above LLMCPU_JIT_MAX_DIM
+ * is DD_UNSUPPORTED. A kernel with no room in the table or the region is DD_LIMIT. kernel_out is written only on
+ * success. Fails with DD_INVALID_ARGUMENT after the seal. */
 dd_status llmcpu_jit_prepare_matrix(llmcpu_jit_cache* cache, llmcpu_type type, uint32_t rows, uint32_t cols,
                                     llmcpu_kernel_fn kernel_out[LLMCPU_KERNEL_SLOTS], dd_error* error);
 

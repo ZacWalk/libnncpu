@@ -96,20 +96,6 @@ void llmcpu_x64_mov_r64_r64_srcext_ok(llmcpu_x64_emitter* e, llmcpu_gpr dst_low8
 	llmcpu_x64_emit_u8(e, modrm(3, s & 7, d));
 }
 
-void llmcpu_x64_mov_r64_load_disp8(llmcpu_x64_emitter* e, llmcpu_gpr dst, llmcpu_gpr base, int8_t disp)
-{
-	const uint8_t d = (uint8_t)dst;
-	const uint8_t b = (uint8_t)base;
-	llmcpu_x64_emit_u8(e, (uint8_t)(0x48 | (((d >> 3) & 1) << 2) | ((b >> 3) & 1)));
-	llmcpu_x64_emit_u8(e, 0x8B);
-	llmcpu_x64_emit_u8(e, modrm(1, d & 7, (b & 7) == 4 ? 4 : b & 7));
-	if ((b & 7) == 4)
-	{
-		llmcpu_x64_emit_u8(e, sib(0, 4, b));
-	}
-	llmcpu_x64_emit_u8(e, (uint8_t)disp);
-}
-
 void llmcpu_x64_add_r64_imm8(llmcpu_x64_emitter* e, llmcpu_gpr dst, int8_t imm)
 {
 	const uint8_t d = (uint8_t)dst;

@@ -11,7 +11,7 @@
 
 #include <string.h>
 
-/* The key a kernel is cached under. The families keyed by cols alone carry rows 0, and DOT_F32 carries neither. */
+/* The key a kernel is cached under. DOT_F32's carries neither rows nor cols. */
 static llmcpu_jit_key jit_key_of(llmcpu_jit_family family, uint32_t rows, uint32_t cols)
 {
 	llmcpu_jit_key key = {family, rows, cols};
@@ -21,10 +21,6 @@ static llmcpu_jit_key jit_key_of(llmcpu_jit_family family, uint32_t rows, uint32
 		key.rows = 0;
 		key.cols = 0;
 		break;
-	case LLMCPU_JIT_GEMV_Q8_0_1ROW:
-	case LLMCPU_JIT_GEMV_Q8_0_3TOK:
-	case LLMCPU_JIT_GEMV_Q4_S_1ROW:
-	case LLMCPU_JIT_GEMV_Q4_S_3TOK: key.rows = 0; break;
 	case LLMCPU_JIT_GEMV_F32:
 	case LLMCPU_JIT_GEMV_BF16W:
 	case LLMCPU_JIT_GEMV_BF16W_4ROW: break;
@@ -68,10 +64,6 @@ static dd_status jit_build(llmcpu_x64_emitter* e, llmcpu_jit_family family, uint
 	case LLMCPU_JIT_GEMV_F32: return llmcpu_build_gemv_f32(e, rows, cols, error);
 	case LLMCPU_JIT_GEMV_BF16W: return llmcpu_build_gemv_bf16w_f32x(e, rows, cols, error);
 	case LLMCPU_JIT_GEMV_BF16W_4ROW: return llmcpu_build_gemv_bf16w_f32x_4row(e, rows, cols, error);
-	case LLMCPU_JIT_GEMV_Q8_0_1ROW: return llmcpu_build_gemv_q8_0_f32x_1row(e, cols, error);
-	case LLMCPU_JIT_GEMV_Q8_0_3TOK: return llmcpu_build_gemv_q8_0_f32x_3tok(e, cols, error);
-	case LLMCPU_JIT_GEMV_Q4_S_1ROW: return llmcpu_build_gemv_q4_s_f32x_1row(e, cols, error);
-	case LLMCPU_JIT_GEMV_Q4_S_3TOK: return llmcpu_build_gemv_q4_s_f32x_3tok(e, cols, error);
 	}
 	return dd_fail(error, DD_INVALID_ARGUMENT, (dd_string)DD_STR("unknown kernel family"));
 }
@@ -251,9 +243,8 @@ static dd_status bf16_needs(uint32_t rows, uint32_t cols, jit_need* needs, size_
 	return DD_OK;
 }
 
-/* The kernels a quantised matrix calls: its 1-row and 3-token kernels, both keyed by cols. */
-static dd_status quant_needs(uint32_t rows, uint32_t cols, llmcpu_jit_family row_family, llmcpu_jit_family tok3_family,
-                             jit_need* needs, size_t* n, dd_error* error)
+/* A quantised matrix calls no emitted kernel (nn_ops_avx2.c has its), but its shape must be one they take. */
+static dd_status quant_check(uint32_t rows, uint32_t cols, dd_error* error)
 {
 	if (rows == 0 || cols == 0)
 	{
@@ -263,15 +254,7 @@ static dd_status quant_needs(uint32_t rows, uint32_t cols, llmcpu_jit_family row
 	{
 		return dd_fail(error, DD_MALFORMED, (dd_string)DD_STR("a quantised row is not a multiple of 32 long"));
 	}
-	const dd_status status = check_dims(rows, cols, error);
-	if (status != DD_OK)
-	{
-		return status;
-	}
-	needs[0] = (jit_need){LLMCPU_KERNEL_ROW, row_family, 0, cols};
-	needs[1] = (jit_need){LLMCPU_KERNEL_TOK3, tok3_family, 0, cols};
-	*n = 2;
-	return DD_OK;
+	return check_dims(rows, cols, error);
 }
 
 /* The kernels a weight of `type` and shape rows x cols calls, or the error prepare reports for it. */
@@ -282,9 +265,7 @@ static dd_status jit_needs(llmcpu_type type, uint32_t rows, uint32_t cols, jit_n
 	{
 	case LLMCPU_TYPE_BF16: return bf16_needs(rows, cols, needs, n, error);
 	case LLMCPU_TYPE_Q8_0:
-		return quant_needs(rows, cols, LLMCPU_JIT_GEMV_Q8_0_1ROW, LLMCPU_JIT_GEMV_Q8_0_3TOK, needs, n, error);
-	case LLMCPU_TYPE_Q4_S:
-		return quant_needs(rows, cols, LLMCPU_JIT_GEMV_Q4_S_1ROW, LLMCPU_JIT_GEMV_Q4_S_3TOK, needs, n, error);
+	case LLMCPU_TYPE_Q4_S: return quant_check(rows, cols, error);
 	case LLMCPU_TYPE_F32:
 	case LLMCPU_TYPE_F16:
 	case LLMCPU_TYPE_I32: break;

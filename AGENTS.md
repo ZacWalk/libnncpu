@@ -1,7 +1,7 @@
 # libnncpu
 
-Two C17 libraries for Windows and Linux x64: `llmcpu_` runs GGUF language models with JIT-compiled AVX2 kernels,
-and `mlp_` is a bit-reproducible multilayer perceptron. The `llmcpu` CLI uses libdesktop's sys and web.
+Two C17 libraries for Windows and Linux x64: `llmcpu_` runs GGUF language models with int8 and JIT-compiled AVX2
+kernels, and `mlp_` is a bit-reproducible multilayer perceptron. The `llmcpu` CLI uses libdesktop's sys and web.
 [dd's docs](../dd/README.md) hold the shared workspace rules.
 
 ## Commands
@@ -71,13 +71,14 @@ Run the app suites through CTest: it gives each a working directory under the bu
 ## Before finishing
 
 1. Build warning-free: `.\dd.ps1 build`.
-2. Test what the change touches: `.\dd.ps1 test-debug -R <test>`; then `.\dd.ps1 test` and `.\dd.ps1 asan`.
+2. Test what the change touches: `.\dd.ps1 test-debug -R <test>`; then `.\dd.ps1 test`, `.\dd.ps1 asan`
+   and, on Linux or in WSL, `./dd asan`.
 3. Format with `.\dd.ps1 fmt`; rebuild and retest if it changes sources.
 4. `dd-h` and `alloc-sites` run with CTest. Analyze the Debug build: `pwsh -File ..\tools\analyze.ps1 -Project libnncpu`.
 5. After kernel or forward-pass changes, compare `--perf` before and after on a real model; after mlp changes,
    build and test [price-app](../dd/docs/workspace.md#what-depends-on-what).
-6. Report commands, failures and unchecked platforms; CI runs `.\dd.ps1 test` and `.\dd.ps1 asan` on Windows,
-   `./dd test` and `./dd asan` on Ubuntu.
+6. Report commands, failures and unchecked platforms; CI runs `test-release` on Windows and Ubuntu,
+   never Debug or the sanitizers.
 
 ## Documents
 

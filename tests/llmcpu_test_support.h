@@ -274,13 +274,19 @@ bool llmcpu_test_is_text(dd_string s, const char* text);
 enum
 {
 	LLMCPU_TEST_TINY_EMBD = 64,
-	LLMCPU_TEST_TINY_VOCAB = 30
+	LLMCPU_TEST_TINY_VOCAB = 30,
+	LLMCPU_TEST_TINY_EXPERTS = 6,
+	LLMCPU_TEST_TINY_EXPERTS_USED = 2,
+	LLMCPU_TEST_TINY_EXPERT_FF = 32
 };
 
 /* Qwen3.5 in miniature: three Gated DeltaNet layers, then one gated attention layer, and a trailing multi-token-
  * prediction block that the loader must skip. Random F32 weights; a 30-token byte-level vocabulary. conv_kernel is
  * the number of convolution taps. extra, when not null, names a tensor to add that llmcpu has no use for. */
 void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, const char* extra);
+/* The same layers with Qwen3.6's mixture of experts: a gated shared expert in the dense MLP's place, and a router that
+ * picks LLMCPU_TEST_TINY_EXPERTS_USED experts a token. */
+void llmcpu_test_gguf_tiny_qwen35moe(llmcpu_test_gguf* g);
 /* A dense Qwen3 in miniature with two attention layers, the first sliding over window keys, the second global. */
 void llmcpu_test_gguf_tiny_qwen3(llmcpu_test_gguf* g, int32_t window);
 /* The same with feed-forward layers n_ff wide and no sliding window. */

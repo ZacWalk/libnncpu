@@ -436,40 +436,6 @@ float llmcpu_dot_f32_simd(dd_view_f32 a, dd_view_f32 b)
 	return dot_f32_raw(a.p, b.p, a.len);
 }
 
-float llmcpu_dot_bf16_f32_simd(llmcpu_view_bf16 a, dd_view_f32 b)
-{
-	LLMCPU_CHECK(a.len == b.len);
-	const size_t n = a.len;
-	__m256 acc = _mm256_setzero_ps();
-	size_t i = 0;
-	for (; i + 8 <= n; i += 8)
-	{
-		const __m128i raw = _mm_loadu_si128((const __m128i*)(a.p + i));
-		const __m256i wide = _mm256_slli_epi32(_mm256_cvtepu16_epi32(raw), 16);
-		acc = _mm256_fmadd_ps(_mm256_castsi256_ps(wide), _mm256_loadu_ps(b.p + i), acc);
-	}
-	float s = hsum_ymm(acc);
-	for (; i < n; ++i)
-	{
-		s += llmcpu_bf16_to_f32(a.p[i]) * b.p[i];
-	}
-	return s;
-}
-
-void llmcpu_block_sums_f32(dd_view_f32 x, dd_slice_f32 out)
-{
-	const size_t n = x.len;
-	LLMCPU_CHECK(n > 0 && n % 32 == 0 && out.len == n / 32);
-	for (size_t b = 0; b < n; b += 32)
-	{
-		__m256 acc = _mm256_loadu_ps(x.p + b);
-		acc = _mm256_add_ps(acc, _mm256_loadu_ps(x.p + b + 8));
-		acc = _mm256_add_ps(acc, _mm256_loadu_ps(x.p + b + 16));
-		acc = _mm256_add_ps(acc, _mm256_loadu_ps(x.p + b + 24));
-		out.p[b / 32] = hsum_ymm(acc);
-	}
-}
-
 void llmcpu_swiglu_f32(dd_slice_f32 y, dd_view_f32 gate, dd_view_f32 up)
 {
 	LLMCPU_CHECK(gate.len == y.len && up.len == y.len);
@@ -816,5 +782,401 @@ void llmcpu_attn_merge(dd_slice_f32 acc, dd_view_f32 part, size_t head_dim, size
 		}
 		a[head_dim] = m;
 		a[head_dim + 1] = a[head_dim + 1] * ca + b[head_dim + 1] * cb;
+	}
+}
+
+/* ---- Q8_0 and Q4_S weights against int8 activations ----------------------------------------------------------------
+ * Every path computes one thing for a row and a vector, block by block in order:
+ *   s = sum(weight * x) of the block, exact in int32
+ *   y = fma(s, scale * x_scale, y), then for Q4_S y = fma(bias, x_sum, y)
+ * so a result does not depend on the path, the batch or the threads. */
+
+enum
+{
+	LLMCPU_QUANT_TILE = 32,  /* the blocks of eight rows packed at a time: 8 KB of Q8_0 */
+	LLMCPU_QUANT_TOKENS = 16 /* the vectors one packing of a tile serves */
+};
+
+/* A block no larger than this is all zeros in int8: its 127 / max could overflow. */
+static const float llmcpu_quant_min = 1e-30f;
+
+static inline int32_t hsum_epi32(__m256i v)
+{
+	__m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
+	return _mm_cvtsi128_si32(s);
+}
+
+void llmcpu_quantize_x(dd_view_f32 x, int8_t* values, float* scales, float* sums)
+{
+	const __m256i abs_mask = _mm256_set1_epi32(0x7FFFFFFF);
+	const __m256i order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+	const __m256i ones8 = _mm256_set1_epi8(1);
+	const __m256i ones16 = _mm256_set1_epi16(1);
+	LLMCPU_CHECK(x.len % 32 == 0);
+	for (size_t b = 0; b < x.len / 32; ++b)
+	{
+		__m256 v[4];
+		__m256i top = _mm256_setzero_si256();
+		for (size_t i = 0; i < 4; ++i)
+		{
+			v[i] = _mm256_loadu_ps(x.p + b * 32 + i * 8);
+			/* Magnitudes compare as integers, where a NaN is above infinity: neither is lost. */
+			top = _mm256_max_epi32(top, _mm256_and_si256(_mm256_castps_si256(v[i]), abs_mask));
+		}
+		__m128i m = _mm_max_epi32(_mm256_castsi256_si128(top), _mm256_extracti128_si256(top, 1));
+		m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0x4E));
+		m = _mm_max_epi32(m, _mm_shuffle_epi32(m, 0xB1));
+		const float max = _mm_cvtss_f32(_mm_castsi128_ps(m));
+		const float scale = max / 127.0f;
+		const __m256 inverse = _mm256_set1_ps(max > llmcpu_quant_min ? 127.0f / max : 0.0f);
+		__m256i q[4];
+		for (size_t i = 0; i < 4; ++i)
+		{
+			q[i] = _mm256_cvtps_epi32(_mm256_mul_ps(v[i], inverse));
+		}
+		const __m256i packed = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(q[0], q[1]),
+		                                                                      _mm256_packs_epi32(q[2], q[3])),
+		                                                   order);
+		_mm256_storeu_si256((__m256i*)(values + b * 32), packed);
+		scales[b] = scale;
+		if (sums != NULL)
+		{
+			sums[b] = (float)hsum_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(ones8, packed), ones16)) * scale;
+		}
+	}
+}
+
+static inline __m256 bf16x8_ps(__m128i v)
+{
+	return _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(v), 16));
+}
+
+/* A block's 32 products, added up in fours. */
+static inline __m256i q8_block_dot(const uint8_t* w, const int8_t* x)
+{
+	const __m256i q = _mm256_loadu_si256((const __m256i*)w);
+	const __m256i v = _mm256_sign_epi8(_mm256_loadu_si256((const __m256i*)x), q);
+	return _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_abs_epi8(q), v), _mm256_set1_epi16(1));
+}
+
+static inline __m256i q4_block_dot(const uint8_t* w, const int8_t* x)
+{
+	const __m128i raw = _mm_loadu_si128((const __m128i*)w);
+	const __m256i both = _mm256_inserti128_si256(_mm256_castsi128_si256(raw), _mm_srli_epi16(raw, 4), 1);
+	const __m256i q = _mm256_and_si256(both, _mm256_set1_epi8(15));
+	return _mm256_madd_epi16(_mm256_maddubs_epi16(q, _mm256_loadu_si256((const __m256i*)x)), _mm256_set1_epi16(1));
+}
+
+static inline __m256i quant_block_dot(const uint8_t* w, const int8_t* x, bool q4)
+{
+	return q4 ? q4_block_dot(w, x) : q8_block_dot(w, x);
+}
+
+/* One row against one vector, unpacked: a single vector waits for memory, and this reads one stream of it. */
+static inline float quant_row(const llmcpu_quant_job* job, size_t r, bool q4)
+{
+	const size_t nblocks = job->cols / 32;
+	const size_t block = q4 ? 16 : 32;
+	const uint8_t* w = job->qs + r * nblocks * block;
+	const uint16_t* scales = job->scales + r * nblocks;
+	const uint16_t* biases = q4 ? job->biases + r * nblocks : NULL;
+	const int8_t* x = job->x;
+	__m128 y = _mm_setzero_ps();
+	size_t b = 0;
+	for (; b + 8 <= nblocks; b += 8)
+	{
+		__m256i s[8];
+		_Alignas(32) float dot[8];
+		_Alignas(32) float scale[8];
+		_Alignas(32) float bias[8];
+		for (size_t i = 0; i < 8; ++i)
+		{
+			s[i] = quant_block_dot(w + (b + i) * block, x + (b + i) * 32, q4);
+		}
+		const __m256i lo = _mm256_hadd_epi32(_mm256_hadd_epi32(s[0], s[1]), _mm256_hadd_epi32(s[2], s[3]));
+		const __m256i hi = _mm256_hadd_epi32(_mm256_hadd_epi32(s[4], s[5]), _mm256_hadd_epi32(s[6], s[7]));
+		const __m256i dots = _mm256_add_epi32(_mm256_permute2x128_si256(lo, hi, 0x20),
+		                                      _mm256_permute2x128_si256(lo, hi, 0x31));
+		_mm256_store_ps(dot, _mm256_cvtepi32_ps(dots));
+		_mm256_store_ps(scale, _mm256_mul_ps(bf16x8_ps(_mm_loadu_si128((const __m128i*)(scales + b))),
+		                                     _mm256_loadu_ps(job->x_scales + b)));
+		if (q4)
+		{
+			_mm256_store_ps(bias, bf16x8_ps(_mm_loadu_si128((const __m128i*)(biases + b))));
+		}
+		for (size_t i = 0; i < 8; ++i)
+		{
+			y = _mm_fmadd_ss(_mm_load_ss(dot + i), _mm_load_ss(scale + i), y);
+			if (q4)
+			{
+				y = _mm_fmadd_ss(_mm_load_ss(bias + i), _mm_load_ss(job->x_sums + b + i), y);
+			}
+		}
+	}
+	for (; b < nblocks; ++b)
+	{
+		const float dot = (float)hsum_epi32(quant_block_dot(w + b * block, x + b * 32, q4));
+		const float scale = llmcpu_bf16_to_f32(scales[b]) * job->x_scales[b];
+		y = _mm_fmadd_ss(_mm_set_ss(dot), _mm_set_ss(scale), y);
+		if (q4)
+		{
+			y = _mm_fmadd_ss(_mm_set_ss(llmcpu_bf16_to_f32(biases[b])), _mm_set_ss(job->x_sums[b]), y);
+		}
+	}
+	return _mm_cvtss_f32(y);
+}
+
+/* 16 bytes of each of eight rows, at `offset`, to four vectors: lane r of vector g is bytes 4g to 4g + 3 of row r. */
+static inline void pack_bytes(const uint8_t* const rows[8], size_t offset, uint8_t* out)
+{
+	__m256i a[4];
+	for (size_t i = 0; i < 4; ++i)
+	{
+		const __m128i lo = _mm_loadu_si128((const __m128i*)(rows[i] + offset));
+		const __m128i hi = _mm_loadu_si128((const __m128i*)(rows[i + 4] + offset));
+		a[i] = _mm256_inserti128_si256(_mm256_castsi128_si256(lo), hi, 1);
+	}
+	const __m256i l0 = _mm256_unpacklo_epi32(a[0], a[1]);
+	const __m256i h0 = _mm256_unpackhi_epi32(a[0], a[1]);
+	const __m256i l1 = _mm256_unpacklo_epi32(a[2], a[3]);
+	const __m256i h1 = _mm256_unpackhi_epi32(a[2], a[3]);
+	_mm256_store_si256((__m256i*)out, _mm256_unpacklo_epi64(l0, l1));
+	_mm256_store_si256((__m256i*)(out + 32), _mm256_unpackhi_epi64(l0, l1));
+	_mm256_store_si256((__m256i*)(out + 64), _mm256_unpacklo_epi64(h0, h1));
+	_mm256_store_si256((__m256i*)(out + 96), _mm256_unpackhi_epi64(h0, h1));
+}
+
+/* k BF16 values of each of eight rows to k vectors of floats, a row a lane. */
+static void pack_bf16(const uint16_t* const rows[8], size_t offset, size_t k, float* out)
+{
+	size_t b = 0;
+	for (; b + 8 <= k; b += 8)
+	{
+		__m128i a[8];
+		__m128i t[8];
+		for (size_t i = 0; i < 8; ++i)
+		{
+			a[i] = _mm_loadu_si128((const __m128i*)(rows[i] + offset + b));
+		}
+		for (size_t i = 0; i < 4; ++i)
+		{
+			t[i] = _mm_unpacklo_epi16(a[2 * i], a[2 * i + 1]);
+			t[i + 4] = _mm_unpackhi_epi16(a[2 * i], a[2 * i + 1]);
+		}
+		for (size_t h = 0; h < 8; h += 4)
+		{
+			const __m128i l0 = _mm_unpacklo_epi32(t[h], t[h + 1]);
+			const __m128i h0 = _mm_unpackhi_epi32(t[h], t[h + 1]);
+			const __m128i l1 = _mm_unpacklo_epi32(t[h + 2], t[h + 3]);
+			const __m128i h1 = _mm_unpackhi_epi32(t[h + 2], t[h + 3]);
+			float* o = out + (b + h) * 8;
+			_mm256_store_ps(o, bf16x8_ps(_mm_unpacklo_epi64(l0, l1)));
+			_mm256_store_ps(o + 8, bf16x8_ps(_mm_unpackhi_epi64(l0, l1)));
+			_mm256_store_ps(o + 16, bf16x8_ps(_mm_unpacklo_epi64(h0, h1)));
+			_mm256_store_ps(o + 24, bf16x8_ps(_mm_unpackhi_epi64(h0, h1)));
+		}
+	}
+	for (; b < k; ++b)
+	{
+		for (size_t i = 0; i < 8; ++i)
+		{
+			out[b * 8 + i] = llmcpu_bf16_to_f32(rows[i][offset + b]);
+		}
+	}
+}
+
+/* Blocks [first, first + n) of eight rows, packed. */
+typedef struct quant_tile
+{
+	_Alignas(32) uint8_t w[LLMCPU_QUANT_TILE * 256];
+	_Alignas(32) float scales[LLMCPU_QUANT_TILE * 8];
+	_Alignas(32) float biases[LLMCPU_QUANT_TILE * 8];
+	size_t first;
+	size_t n;
+} quant_tile;
+
+/* Four values of x, the same four in every lane. */
+static inline __m256i four_x(const int8_t* x)
+{
+	int32_t v;
+	memcpy(&v, x, sizeof v);
+	return _mm256_set1_epi32(v);
+}
+
+/* A tile against vectors [t, t + nt), added to acc: eight rows' results for each. nt is a constant, 1 or 4, in every
+ * call, so that the accumulators live in registers. */
+static inline void q4_tile(const llmcpu_quant_job* job, const quant_tile* tile, size_t t, float* acc, size_t nt)
+{
+	const size_t nblocks = job->cols / 32;
+	const __m256i low = _mm256_set1_epi8(15);
+	const __m256i ones = _mm256_set1_epi16(1);
+	__m256 y[4];
+	for (size_t i = 0; i < nt; ++i)
+	{
+		y[i] = _mm256_load_ps(acc + i * 8);
+	}
+	for (size_t b = 0; b < tile->n; ++b)
+	{
+		const size_t at = tile->first + b;
+		__m256i s[4];
+		for (size_t i = 0; i < nt; ++i)
+		{
+			s[i] = _mm256_setzero_si256();
+		}
+		/* An int16 holds the block's 16 products to a lane: 16 * 15 * 128 at most. */
+		for (size_t g = 0; g < 4; ++g)
+		{
+			const __m256i q = _mm256_load_si256((const __m256i*)(tile->w + b * 128 + g * 32));
+			const __m256i lo = _mm256_and_si256(q, low);
+			const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(q, 4), low);
+			for (size_t i = 0; i < nt; ++i)
+			{
+				const int8_t* x = job->x + (t + i) * job->cols + at * 32 + g * 4;
+				s[i] = _mm256_add_epi16(s[i], _mm256_maddubs_epi16(lo, four_x(x)));
+				s[i] = _mm256_add_epi16(s[i], _mm256_maddubs_epi16(hi, four_x(x + 16)));
+			}
+		}
+		const __m256 scale = _mm256_load_ps(tile->scales + b * 8);
+		const __m256 bias = _mm256_load_ps(tile->biases + b * 8);
+		for (size_t i = 0; i < nt; ++i)
+		{
+			const __m256 dot = _mm256_cvtepi32_ps(_mm256_madd_epi16(s[i], ones));
+			const __m256 x_scale = _mm256_broadcast_ss(job->x_scales + (t + i) * nblocks + at);
+			y[i] = _mm256_fmadd_ps(dot, _mm256_mul_ps(scale, x_scale), y[i]);
+			y[i] = _mm256_fmadd_ps(bias, _mm256_broadcast_ss(job->x_sums + (t + i) * nblocks + at), y[i]);
+		}
+	}
+	for (size_t i = 0; i < nt; ++i)
+	{
+		_mm256_store_ps(acc + i * 8, y[i]);
+	}
+}
+
+static inline void q8_tile(const llmcpu_quant_job* job, const quant_tile* tile, size_t t, float* acc, size_t nt)
+{
+	const size_t nblocks = job->cols / 32;
+	const __m256i ones = _mm256_set1_epi16(1);
+	__m256 y[4];
+	for (size_t i = 0; i < nt; ++i)
+	{
+		y[i] = _mm256_load_ps(acc + i * 8);
+	}
+	for (size_t b = 0; b < tile->n; ++b)
+	{
+		const size_t at = tile->first + b;
+		__m256i s[4];
+		for (size_t i = 0; i < nt; ++i)
+		{
+			s[i] = _mm256_setzero_si256();
+		}
+		for (size_t g = 0; g < 8; ++g)
+		{
+			const __m256i q = _mm256_load_si256((const __m256i*)(tile->w + b * 256 + g * 32));
+			const __m256i magnitude = _mm256_abs_epi8(q);
+			for (size_t i = 0; i < nt; ++i)
+			{
+				const __m256i x = four_x(job->x + (t + i) * job->cols + at * 32 + g * 4);
+				const __m256i pairs = _mm256_maddubs_epi16(magnitude, _mm256_sign_epi8(x, q));
+				s[i] = _mm256_add_epi32(s[i], _mm256_madd_epi16(pairs, ones));
+			}
+		}
+		const __m256 scale = _mm256_load_ps(tile->scales + b * 8);
+		for (size_t i = 0; i < nt; ++i)
+		{
+			const __m256 x_scale = _mm256_broadcast_ss(job->x_scales + (t + i) * nblocks + at);
+			y[i] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(s[i]), _mm256_mul_ps(scale, x_scale), y[i]);
+		}
+	}
+	for (size_t i = 0; i < nt; ++i)
+	{
+		_mm256_store_ps(acc + i * 8, y[i]);
+	}
+}
+
+/* The eight rows from r0 against vectors [t0, t0 + n). A short group repeats its last row, and drops the copies. */
+static void quant_group(const llmcpu_quant_job* job, size_t r0, size_t t0, size_t n)
+{
+	const size_t nblocks = job->cols / 32;
+	const bool q4 = job->biases != NULL;
+	const size_t row_bytes = q4 ? job->cols / 2 : job->cols;
+	const size_t live = job->rows - r0 < 8 ? job->rows - r0 : 8;
+	const uint8_t* w[8];
+	const uint16_t* scales[8];
+	const uint16_t* biases[8];
+	for (size_t i = 0; i < 8; ++i)
+	{
+		const size_t r = r0 + (i < live ? i : live - 1);
+		w[i] = job->qs + r * row_bytes;
+		scales[i] = job->scales + r * nblocks;
+		biases[i] = q4 ? job->biases + r * nblocks : NULL;
+	}
+
+	_Alignas(32) float acc[LLMCPU_QUANT_TOKENS * 8];
+	quant_tile tile;
+	memset(acc, 0, sizeof acc);
+	for (tile.first = 0; tile.first < nblocks; tile.first += LLMCPU_QUANT_TILE)
+	{
+		tile.n = nblocks - tile.first < LLMCPU_QUANT_TILE ? nblocks - tile.first : LLMCPU_QUANT_TILE;
+		pack_bf16(scales, tile.first, tile.n, tile.scales);
+		size_t t = 0;
+		if (q4)
+		{
+			pack_bf16(biases, tile.first, tile.n, tile.biases);
+			for (size_t b = 0; b < tile.n; ++b)
+			{
+				pack_bytes(w, (tile.first + b) * 16, tile.w + b * 128);
+			}
+			for (; t + 4 <= n; t += 4)
+			{
+				q4_tile(job, &tile, t0 + t, acc + t * 8, 4);
+			}
+			for (; t < n; ++t)
+			{
+				q4_tile(job, &tile, t0 + t, acc + t * 8, 1);
+			}
+		}
+		else
+		{
+			for (size_t b = 0; b < tile.n; ++b)
+			{
+				pack_bytes(w, (tile.first + b) * 32, tile.w + b * 256);
+				pack_bytes(w, (tile.first + b) * 32 + 16, tile.w + b * 256 + 128);
+			}
+			for (; t + 4 <= n; t += 4)
+			{
+				q8_tile(job, &tile, t0 + t, acc + t * 8, 4);
+			}
+			for (; t < n; ++t)
+			{
+				q8_tile(job, &tile, t0 + t, acc + t * 8, 1);
+			}
+		}
+	}
+	for (size_t t = 0; t < n; ++t)
+	{
+		memcpy(job->y + (t0 + t) * job->y_stride + r0, acc + t * 8, live * sizeof(float));
+	}
+}
+
+void llmcpu_quant_gemv_groups(const llmcpu_quant_job* job, size_t g0, size_t g1)
+{
+	if (job->n_batch == 1)
+	{
+		const size_t end = g1 * 8 < job->rows ? g1 * 8 : job->rows;
+		for (size_t r = g0 * 8; r < end; ++r)
+		{
+			job->y[r] = job->biases != NULL ? quant_row(job, r, true) : quant_row(job, r, false);
+		}
+		return;
+	}
+	for (size_t g = g0; g < g1; ++g)
+	{
+		for (size_t t = 0; t < job->n_batch; t += LLMCPU_QUANT_TOKENS)
+		{
+			const size_t n = job->n_batch - t < LLMCPU_QUANT_TOKENS ? job->n_batch - t : LLMCPU_QUANT_TOKENS;
+			quant_group(job, g * 8, t, n);
+		}
 	}
 }

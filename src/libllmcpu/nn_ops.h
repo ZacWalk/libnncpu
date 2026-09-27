@@ -1,8 +1,8 @@
 /* nn_ops.h - the neural-net kernels: typed views and slices, the weight gemvs with their dispatch and
  * parallel split, and the other ops of the forward pass. Internal; the public API is llmcpu.h.
  *
- * A weight is its llmcpu_tensor descriptor. The gemvs read its shape (ne[0] = cols, ne[1] = rows), its data and the
- * kernel slots the loader filled once with llmcpu_jit_prepare_matrix (llmcpu_tensor.kernel). Nothing looks a kernel up:
+ * A weight is its llmcpu_tensor descriptor. The gemvs read its shape (ne[0] = cols, ne[1] = rows) and its data, and
+ * the F32 and BF16 ones the kernel slots the loader filled once with llmcpu_jit_prepare_matrix (llmcpu_tensor.kernel). Nothing looks a kernel up:
  * each slot is cast to its typedef in jit_ops.h at the call. A gemv large enough to share is split over the threads of
  * the dispatch it is given (llmcpu_run); each task writes only its own rows or heads, so the bits never depend on the
  * thread count. No function allocates or keeps a pointer past its call.
@@ -75,10 +75,6 @@ void llmcpu_rmsnorm_gamma_multi_f32(dd_slice_f32 y, dd_view_f32 x, size_t n_grou
                                     float eps);
 /* Dot product of two f32 vectors of equal length, in the four-accumulator order of nn_ops_avx2.c. */
 float llmcpu_dot_f32_simd(dd_view_f32 a, dd_view_f32 b);
-/* Dot product of BF16 a with f32 b of equal length. */
-float llmcpu_dot_bf16_f32_simd(llmcpu_view_bf16 a, dd_view_f32 b);
-/* out[b] = sum of x[32b .. 32b + 31]. x.len is a positive multiple of 32; out.len = x.len / 32. */
-void llmcpu_block_sums_f32(dd_view_f32 x, dd_slice_f32 out);
 /* y[i] = silu(gate[i]) * up[i]. y may be gate or up. */
 void llmcpu_swiglu_f32(dd_slice_f32 y, dd_view_f32 gate, dd_view_f32 up);
 /* y[i] *= sigmoid(g[i]). */
@@ -145,22 +141,46 @@ int32_t llmcpu_gemv_bf16w_argmax_f32x(const llmcpu_tensor* w, dd_view_f32 x, con
                                       dd_slice_f32 scratch);
 /* The index of the largest y[r] (the first one on a tie); -1 when y is empty or any y[r] is NaN or infinite. */
 int32_t llmcpu_argmax_f32(dd_view_f32 y);
-/* The same for Q8_0 and Q4_S weights (docs/design.md#weights has the layouts). Q4 adds the biases' term from xsum, the
- * per-32-block sums of x (llmcpu_block_sums_f32). */
-void llmcpu_gemv_q8_0_f32x(const llmcpu_tensor* w, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y);
-void llmcpu_gemv_q4_s_f32x(const llmcpu_tensor* w, dd_view_f32 x, dd_view_f32 xsum, const dd_dispatch* d,
-                           dd_slice_f32 y);
-
 /* n_batch vectors at x_stride apart against one pass over w; vector n of the result is the single-vector gemv's bits.
  * X holds n_batch vectors of cols floats, Y n_batch of rows floats. */
 void llmcpu_gemv_bf16w_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, const dd_dispatch* d,
                                   dd_slice_f32 Y, size_t y_stride, uint32_t n_batch);
-void llmcpu_gemv_q8_0_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, const dd_dispatch* d,
-                                 dd_slice_f32 Y, size_t y_stride, uint32_t n_batch);
-/* XSUM holds n_batch runs of cols / 32 block sums at xsum_stride apart. */
-void llmcpu_gemv_q4_s_f32x_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, dd_view_f32 XSUM,
-                                 size_t xsum_stride, const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride,
-                                 uint32_t n_batch);
+/* The same for an F32 matrix W of rows * cols, through llmcpu_dot_f32_simd: the experts' router. */
+void llmcpu_gemv_f32_batch(dd_view_f32 W, size_t rows, size_t cols, dd_view_f32 X, size_t x_stride,
+                           const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride, size_t n_batch);
+/* The scratch floats llmcpu_gemv_quant_batch takes for each vector of cols floats. */
+size_t llmcpu_quant_floats(size_t cols);
+/* The same for a Q8_0 or Q4_S matrix (docs/design.md#weights has the layouts), its products in integers: each vector
+ * is quantized to int8 in scratch first, n_batch * llmcpu_quant_floats(cols) floats of it. A vector's result does not
+ * depend on the batch it is in, nor on the threads. A NaN or an infinity in X makes every y of its vector one too. */
+void llmcpu_gemv_quant_batch(const llmcpu_tensor* w, dd_view_f32 X, size_t x_stride, dd_slice_f32 scratch,
+                             const dd_dispatch* d, dd_slice_f32 Y, size_t y_stride, uint32_t n_batch);
+
+/* ---- the integer kernels under it (nn_ops_avx2.c) ------------------------------------------------------------------ */
+
+/* x in int8 with a scale for each block of 32: x[k] is about values[k] * scales[k / 32], and a block's largest magnitude
+ * is 127. sums, unless null, takes scale * sum(values) of each block. x.len is a multiple of 32. */
+void llmcpu_quantize_x(dd_view_f32 x, int8_t* values, float* scales, float* sums);
+
+/* A quantized matrix against n_batch quantized vectors: x holds n_batch runs of cols values, x_scales and x_sums
+ * n_batch runs of cols / 32. */
+typedef struct llmcpu_quant_job
+{
+	const uint8_t* qs;
+	const uint16_t* scales;
+	const uint16_t* biases; /* Q4_S's; null for Q8_0 */
+	size_t rows;
+	size_t cols;
+	const int8_t* x;
+	const float* x_scales;
+	const float* x_sums;
+	float* y;
+	size_t y_stride;
+	size_t n_batch;
+} llmcpu_quant_job;
+
+/* The rows of the eight-row groups [g0, g1). The matrix's last group may be short. */
+void llmcpu_quant_gemv_groups(const llmcpu_quant_job* job, size_t g0, size_t g1);
 
 /* ---- quantizers and dequantizers (nn_ops.c) ------------------------------------------------------------------------
  * Load-time only. The split layouts: Q8_0 writes qs (rows * cols int8) and scales (rows * cols / 32 BF16); Q4_S writes

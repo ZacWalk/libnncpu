@@ -497,11 +497,11 @@ dd_string app_tensor_name_pattern(dd_string name, dd_slice_u8 out)
 /* The architectures model.c's detect_arch() loads, in step with it and with its refusal's list. */
 bool app_architecture_supported(dd_string architecture)
 {
-	static const dd_string supported[] = {DD_STR("gemma4"),          DD_STR("gemma3"),
-	                                      DD_STR("llama"),           DD_STR("qwen2"),
-	                                      DD_STR("qwen3"),           DD_STR("qwen35"),
-	                                      DD_STR("gemma-embedding"), DD_STR("gemma-embedding2"),
-	                                      DD_STR("gemma4-assistant")};
+	static const dd_string supported[] =
+		{DD_STR("gemma4"),          DD_STR("gemma3"),          DD_STR("llama"),
+	     DD_STR("qwen2"),           DD_STR("qwen3"),           DD_STR("qwen35"),
+	     DD_STR("qwen35moe"),       DD_STR("gemma-embedding"), DD_STR("gemma-embedding2"),
+	     DD_STR("gemma4-assistant")};
 	for (size_t i = 0; i < sizeof supported / sizeof supported[0]; ++i)
 	{
 		if (dd_string_eq(architecture, supported[i]))
@@ -694,10 +694,11 @@ static int app_inspect_of(app_state* a, const app_gguf_file* f, dd_string path)
 	}
 
 	app_out_cstr(ui, "\nllmcpu compatibility:\n");
-	app_out_cstr(ui, app_architecture_supported(arch)
-	                     ? "  architecture supported: yes\n"
-	                     : "  architecture supported: no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, "
-	                       "gemma-embedding, gemma-embedding2 and gemma4-assistant drafters)\n");
+	app_out_cstr(
+		ui, app_architecture_supported(arch)
+				? "  architecture supported: yes\n"
+				: "  architecture supported: no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, qwen35, qwen35moe, "
+				  "gemma-embedding, gemma-embedding2 and gemma4-assistant drafters)\n");
 	app_out_cstr(ui, types_ok ? "  tensor types supported: yes\n"
 	                          : "  tensor types supported: no  (llmcpu reads "
 	                            "F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K; see above)\n");
@@ -1134,7 +1135,8 @@ static int app_probe(app_state* a, const llmcpu_model* m, llmcpu_token token)
 	const dd_slice_f32 x = app_floats(&a->scratch, n_embd);
 	const dd_slice_f32 normed = app_floats(&a->scratch, n_embd);
 	dd_slice_f32 q = app_floats(&a->scratch, (size_t)L0->attn_q->ne[1]);
-	if (x.p == NULL || normed.p == NULL || q.p == NULL)
+	const dd_slice_f32 squant = app_floats(&a->scratch, llmcpu_quant_floats(n_embd));
+	if (x.p == NULL || normed.p == NULL || q.p == NULL || squant.p == NULL)
 	{
 		app_error(ui, "no memory for the probe");
 		return 1;
@@ -1144,7 +1146,7 @@ static int app_probe(app_state* a, const llmcpu_model* m, llmcpu_token token)
 	llmcpu_rmsnorm_gamma_multi_f32(normed, app_view(x), 1, n_embd,
 	                               (dd_view_f32){llmcpu_tensor_f32(L0->attn_norm), n_embd}, h->rms_eps);
 	app_print_stats(ui, "rmsnorm * attn_norm", app_view(normed));
-	llmcpu_model_gemv(L0->attn_q, app_view(normed), &m->dispatch, q);
+	llmcpu_model_gemv(L0->attn_q, app_view(normed), &m->dispatch, squant, q);
 	if (L0->attn_q_b != NULL)
 	{
 		llmcpu_add_inplace_f32(q, (dd_view_f32){llmcpu_tensor_f32(L0->attn_q_b), q.len});

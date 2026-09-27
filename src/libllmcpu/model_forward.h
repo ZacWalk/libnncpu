@@ -26,7 +26,7 @@ dd_status llmcpu_model_forward(const llmcpu_model* m, llmcpu_model_kv_cache* cac
 dd_view_f32 llmcpu_model_last_hidden(const llmcpu_model* m, const llmcpu_model_kv_cache* cache, int32_t n_tok);
 
 /* lm_head: logits (n_vocab values, soft-capped) for one final hidden state; timed into perf when it is not null. */
-void llmcpu_model_logits(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_perf* perf, dd_slice_f32 logits);
+void llmcpu_model_logits(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_model_kv_cache* cache, dd_slice_f32 logits);
 
 /* lm_head for the first n final hidden states the last forward pass left in `cache`, in one pass over the weights: n
  * rows of n_vocab logits, soft-capped when soft_cap. Each row is what llmcpu_model_logits() gives for that hidden state
@@ -37,7 +37,8 @@ void llmcpu_model_logits_batch(const llmcpu_model* m, llmcpu_model_kv_cache* cac
 /* The most likely token for a final hidden state, without soft-capping the logits (it is monotonic). `scratch` holds
  * n_vocab values; the BF16 path streams instead. Timed into perf when it is not null. LLMCPU_TOKEN_NULL when a logit
  * is NaN or infinite. */
-llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_perf* perf, dd_slice_f32 scratch);
+llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_model_kv_cache* cache,
+                                 dd_slice_f32 scratch);
 
 /* MTP drafting with a Gemma 4 "assistant" drafter. One draft step at position `pos`: `token` is the next token, which
  * the target has not evaluated yet (its cache holds positions [0, pos)), and `h` the target's final hidden state before

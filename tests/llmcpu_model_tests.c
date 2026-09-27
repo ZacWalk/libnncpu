@@ -12,6 +12,7 @@
 #include "model_forward.h"
 #include "session.h"
 
+#include <math.h>
 #include <string.h>
 
 enum
@@ -87,6 +88,7 @@ static void test_model_size_init_create(dd_test* t)
 	llmcpu_test_model_begin(t, &m, 1);
 	llmcpu_test_gguf_tiny_qwen3(&m.file, 0);
 	config.file = llmcpu_test_gguf_bytes(&m.file);
+	config.weights = LLMCPU_WEIGHTS_BF16;
 	config.host = llmcpu_test_host(&m.state);
 	if (DD_EXPECT_OK(t, llmcpu_model_size(&config, &m.scratch, &size, &error)) && DD_EXPECT(t, size > 0))
 	{
@@ -106,7 +108,7 @@ static void test_model_size_init_create(dd_test* t)
 				DD_EXPECT(t, info.block_bytes == size && info.file_bytes == config.file.len);
 				DD_EXPECT(t, info.n_vocab == TINY_VOCAB && info.n_embd == TINY_EMBD && info.n_layer == 2);
 				DD_EXPECT(t, info.n_head == 4 && info.n_head_kv == 2 && info.n_embd_out == 0);
-				DD_EXPECT(t, info.weights == LLMCPU_WEIGHTS_Q8_0 && llmcpu_test_is_text(info.architecture, "qwen3"));
+				DD_EXPECT(t, info.weights == LLMCPU_WEIGHTS_BF16 && llmcpu_test_is_text(info.architecture, "qwen3"));
 				DD_EXPECT(t, m.state.regions == 1 && m.state.seals >= 1 && m.state.notes > 0);
 				llmcpu_model_destroy(model, NULL);
 				model = NULL;
@@ -175,11 +177,11 @@ static void test_model_host_refusals(dd_test* t)
 	llmcpu_test_model_begin(t, &m, 1);
 	llmcpu_test_gguf_tiny_qwen3(&m.file, 0);
 	m.state.refuse_alloc = true;
-	DD_EXPECT_STATUS(t, DD_NO_MEMORY, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+	DD_EXPECT_STATUS(t, DD_NO_MEMORY, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_BF16, &error));
 	DD_EXPECT(t, m.model == NULL && m.state.regions == 0 && error.text[0] != '\0');
 	m.state.refuse_alloc = false;
 	m.state.refuse_seal = true;
-	DD_EXPECT_STATUS(t, DD_REFUSED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+	DD_EXPECT_STATUS(t, DD_REFUSED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_BF16, &error));
 	DD_EXPECT(t, m.model == NULL && m.state.regions == 0 && m.state.seals > 0);
 	{
 		llmcpu_model_config config = llmcpu_model_default_config();
@@ -524,7 +526,7 @@ static void test_embed_refuses_generative(dd_test* t)
 
 /* A batch through the Gated DeltaNet layers - the convolution window spanning the saved history and the batch, the
  * recurrence carried from token to token - gives each token the state that one token at a time does. */
-static void test_qwen35_batch_matches_steps(dd_test* t)
+static void check_qwen35_batch_matches_steps(dd_test* t, bool moe)
 {
 	llmcpu_test_model m;
 	llmcpu_test_kv a;
@@ -536,10 +538,18 @@ static void test_qwen35_batch_matches_steps(dd_test* t)
 	memset(&a, 0, sizeof a);
 	memset(&b, 0, sizeof b);
 	llmcpu_test_model_begin(t, &m, 4);
-	llmcpu_test_gguf_tiny_qwen35(&m.file, 4, NULL);
+	if (moe)
+	{
+		llmcpu_test_gguf_tiny_qwen35moe(&m.file);
+	}
+	else
+	{
+		llmcpu_test_gguf_tiny_qwen35(&m.file, 4, NULL);
+	}
 	if (make_model(t, &m))
 	{
 		const llmcpu_model* model = m.model;
+		DD_EXPECT(t, (model->layers.p[0].n_ff_exp > 0) == moe);
 		DD_EXPECT(t, model->hparams.n_layer == 4 && model->hparams.n_layer_rs == 3 && model->layers.p[3].attn_gated &&
 		                 model->layers.p[3].rs_index < 0);
 		if (llmcpu_test_kv_make(t, model, 64, 16, false, &a) && llmcpu_test_kv_make(t, model, 64, 16, false, &b) &&
@@ -560,6 +570,154 @@ static void test_qwen35_batch_matches_steps(dd_test* t)
 	}
 	llmcpu_test_kv_end(&a);
 	llmcpu_test_kv_end(&b);
+	llmcpu_test_model_end(&m);
+}
+
+static void test_qwen35_batch_matches_steps(dd_test* t)
+{
+	check_qwen35_batch_matches_steps(t, false);
+}
+
+static void test_qwen35moe_batch_matches_steps(dd_test* t)
+{
+	check_qwen35_batch_matches_steps(t, true);
+}
+
+/* The file's own weights for a tensor of the last layer. */
+static const float* last_layer_weights(dd_test* t, const llmcpu_test_gguf* g, const char* what)
+{
+	char name[64];
+	snprintf(name, sizeof name, "blk.3.%s", what);
+	for (size_t i = 0; i < g->n_tensors; ++i)
+	{
+		if (llmcpu_test_is_text(g->tensors[i].name, name))
+		{
+			return (const float*)(const void*)g->tensors[i].data.p;
+		}
+	}
+	DD_EXPECT(t, !"the tensor is in the file");
+	return NULL;
+}
+
+static double plain_dot(const float* w, const double* x, size_t n)
+{
+	double sum = 0.0;
+	for (size_t i = 0; i < n; ++i)
+	{
+		sum += (double)w[i] * x[i];
+	}
+	return sum;
+}
+
+/* y += scale * down (silu(gate x) * (up x)), one token through one SwiGLU block. */
+static void plain_swiglu(const float* gate, const float* up, const float* down, size_t n_ff, const double* x,
+                         double scale, double* y)
+{
+	double h[96];
+	for (size_t i = 0; i < n_ff; ++i)
+	{
+		const double g = plain_dot(gate + i * TINY_EMBD, x, TINY_EMBD);
+		h[i] = g / (1.0 + exp(-g)) * plain_dot(up + i * TINY_EMBD, x, TINY_EMBD);
+	}
+	for (size_t i = 0; i < TINY_EMBD; ++i)
+	{
+		y[i] += scale * plain_dot(down + i * n_ff, h, n_ff);
+	}
+}
+
+/* The last layer's feed-forward output against Qwen's formula worked out plainly from the file's weights. That layer
+ * leaves its output in snormed and has added it to sx, so its input is the difference. */
+static void test_qwen35moe_matches_formula(dd_test* t)
+{
+	enum
+	{
+		N_EXPERT = LLMCPU_TEST_TINY_EXPERTS,
+		N_FF_EXP = LLMCPU_TEST_TINY_EXPERT_FF
+	};
+	llmcpu_test_model m;
+	llmcpu_test_kv kv;
+	dd_error error;
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	memset(&kv, 0, sizeof kv);
+	memset(&error, 0, sizeof error);
+	llmcpu_test_model_begin(t, &m, 4);
+	llmcpu_test_gguf_tiny_qwen35moe(&m.file);
+	if (DD_EXPECT_OK(t, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_BF16, &error)) &&
+	    llmcpu_test_kv_make(t, m.model, 64, 16, false, &kv))
+	{
+		m.model->output_norm = NULL; /* it would rewrite sx after the last layer */
+		DD_EXPECT(t, llmcpu_test_forward(m.model, &kv.cache, tokens_view(llmcpu_test_tiny_tokens, 11), 0));
+		const float* gamma = last_layer_weights(t, &m.file, "post_attention_norm.weight");
+		const float* router = last_layer_weights(t, &m.file, "ffn_gate_inp.weight");
+		const float* shared_gate = last_layer_weights(t, &m.file, "ffn_gate_inp_shexp.weight");
+		const float* shared[3] = {last_layer_weights(t, &m.file, "ffn_gate_shexp.weight"),
+		                          last_layer_weights(t, &m.file, "ffn_up_shexp.weight"),
+		                          last_layer_weights(t, &m.file, "ffn_down_shexp.weight")};
+		const float* experts[3] = {last_layer_weights(t, &m.file, "ffn_gate_exps.weight"),
+		                           last_layer_weights(t, &m.file, "ffn_up_exps.weight"),
+		                           last_layer_weights(t, &m.file, "ffn_down_exps.weight")};
+		const size_t n_ff = (size_t)m.model->layers.p[3].n_ff;
+		const size_t stride = (size_t)N_FF_EXP * TINY_EMBD;
+		for (size_t tok = 0; tok < 11; ++tok)
+		{
+			const float* out = kv.cache.snormed.p + tok * TINY_EMBD;
+			double x[TINY_EMBD];
+			double y[TINY_EMBD] = {0};
+			double p[N_EXPERT];
+			double mean = 0.0;
+			double err = 0.0;
+			double size = 0.0;
+			size_t first = 0;
+			size_t second = 1;
+			for (size_t i = 0; i < TINY_EMBD; ++i)
+			{
+				x[i] = (double)kv.cache.sx.p[tok * TINY_EMBD + i] - (double)out[i];
+				mean += x[i] * x[i] / TINY_EMBD;
+			}
+			for (size_t i = 0; i < TINY_EMBD; ++i)
+			{
+				x[i] *= (double)gamma[i] / sqrt(mean + 1e-6);
+			}
+			/* The two likeliest experts; the softmax over all of them cancels when the two are renormalised. */
+			for (size_t e = 0; e < N_EXPERT; ++e)
+			{
+				p[e] = exp(plain_dot(router + e * TINY_EMBD, x, TINY_EMBD));
+			}
+			if (p[1] > p[0])
+			{
+				first = 1;
+				second = 0;
+			}
+			for (size_t e = 2; e < N_EXPERT; ++e)
+			{
+				if (p[e] > p[first])
+				{
+					second = first;
+					first = e;
+				}
+				else if (p[e] > p[second])
+				{
+					second = e;
+				}
+			}
+			plain_swiglu(shared[0], shared[1], shared[2], n_ff, x,
+			             1.0 / (1.0 + exp(-plain_dot(shared_gate, x, TINY_EMBD))), y);
+			plain_swiglu(experts[0] + first * stride, experts[1] + first * stride, experts[2] + first * stride,
+			             N_FF_EXP, x, p[first] / (p[first] + p[second]), y);
+			plain_swiglu(experts[0] + second * stride, experts[1] + second * stride, experts[2] + second * stride,
+			             N_FF_EXP, x, p[second] / (p[first] + p[second]), y);
+			for (size_t i = 0; i < TINY_EMBD; ++i)
+			{
+				err += (y[i] - (double)out[i]) * (y[i] - (double)out[i]);
+				size += y[i] * y[i];
+			}
+			DD_EXPECT(t, size > 0.0 && sqrt(err / size) < 0.01); /* BF16's rounding of the weights */
+		}
+	}
+	llmcpu_test_kv_end(&kv);
 	llmcpu_test_model_end(&m);
 }
 
@@ -680,7 +838,7 @@ static void test_qwen35_session_rewind(dd_test* t)
  * architectures it does not implement. */
 static void test_qwen_refusals(dd_test* t)
 {
-	static const char* const archs[] = {"qwen4exp", "qwen35moe"};
+	static const char* const archs[] = {"qwen4exp", "qwen3moe"};
 	llmcpu_test_model m;
 	dd_error error;
 	if (!llmcpu_test_cpu(t))
@@ -699,6 +857,50 @@ static void test_qwen_refusals(dd_test* t)
 		llmcpu_test_gguf_str(&m.file, "general.architecture", archs[i]);
 		DD_EXPECT_STATUS(t, DD_UNSUPPORTED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
 		DD_EXPECT(t, m.model == NULL);
+		llmcpu_test_model_end(&m);
+	}
+}
+
+/* A mixture of experts whose layout or scaling is not the one llmcpu implements is refused, never run wrongly. */
+static void test_qwen35moe_refusals(dd_test* t)
+{
+	static const char* const wanted[] = {"mixture-of-experts layout", "scales its experts",
+	                                     "mixture-of-experts qwen35"};
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	for (size_t i = 0; i < 3; ++i)
+	{
+		llmcpu_test_model m;
+		dd_error error;
+		memset(&error, 0, sizeof error);
+		llmcpu_test_model_begin(t, &m, 1);
+		if (i == 2)
+		{
+			llmcpu_test_gguf_tiny_qwen35(&m.file, 4, NULL);
+			llmcpu_test_gguf_u32(&m.file, "qwen35.expert_count", 6);
+		}
+		else
+		{
+			llmcpu_test_gguf_tiny_qwen35moe(&m.file);
+		}
+		if (i == 1)
+		{
+			llmcpu_test_gguf_f32(&m.file, "qwen35moe.expert_weights_scale", 2.5f);
+		}
+		for (size_t k = 0; i == 0 && k < m.file.n_tensors; ++k)
+		{
+			if (llmcpu_test_is_text(m.file.tensors[k].name, "blk.1.ffn_gate_inp_shexp.weight"))
+			{
+				m.file.tensors[k].name = (dd_string)DD_STR("blk.1.unknown.weight");
+			}
+		}
+		DD_EXPECT_STATUS(t, DD_UNSUPPORTED, llmcpu_test_model_make(&m, LLMCPU_WEIGHTS_Q8_0, &error));
+		if (!DD_EXPECT(t, m.model == NULL && strstr(error.text, wanted[i]) != NULL))
+		{
+			dd_test_note(t, error.text);
+		}
 		llmcpu_test_model_end(&m);
 	}
 }
@@ -798,9 +1000,9 @@ static void test_attn_decode_matches_batch(dd_test* t)
 	llmcpu_test_model_end(&m);
 }
 
-/* A 4-bit model keeps a matrix 4-bit only while its rows fit the gemv's block sums, 32768 wide: the wider FFN-down
- * matrices load as Q8_0, the rest as Q4_S, and the model runs. */
-static void test_q4_wide_rows_load_as_q8(dd_test* t)
+/* The int8 scratch is sized from the model's own widths: FFN-down rows of over a thousand blocks stay quantized, and the
+ * model runs. */
+static void test_wide_rows_stay_quantized(dd_test* t)
 {
 	enum
 	{
@@ -829,7 +1031,7 @@ static void test_q4_wide_rows_load_as_q8(dd_test* t)
 		{
 			const llmcpu_model_layer* layer = &model->layers.p[li];
 			ok = ok &&
-			     DD_EXPECT(t, layer->ffn_down->type == LLMCPU_TYPE_Q8_0 && layer->ffn_up->type == LLMCPU_TYPE_Q4_S &&
+			     DD_EXPECT(t, layer->ffn_down->type == LLMCPU_TYPE_Q4_S && layer->ffn_up->type == LLMCPU_TYPE_Q4_S &&
 			                      layer->attn_q->type == LLMCPU_TYPE_Q4_S);
 		}
 		ok = ok && llmcpu_test_kv_make(t, model, 64, 16, false, &kv);
@@ -948,14 +1150,17 @@ static const dd_test_case llmcpu_model_cases[] = {
 	{"session_refuse_each", test_session_refuse_each},
 	{"embed_refuses_generative", test_embed_refuses_generative},
 	{"qwen35_batch_matches_steps", test_qwen35_batch_matches_steps},
+	{"qwen35moe_batch_matches_steps", test_qwen35moe_batch_matches_steps},
+	{"qwen35moe_matches_formula", test_qwen35moe_matches_formula},
 	{"qwen35_state_save_restore", test_qwen35_state_save_restore},
 	{"qwen35_session_rewind", test_qwen35_session_rewind},
 	{"qwen_refusals", test_qwen_refusals},
+	{"qwen35moe_refusals", test_qwen35moe_refusals},
 	{"load_refuses_malformed_tensors", test_load_refuses_malformed_tensors},
 	{"load_refuses_undecodable_types", test_load_refuses_undecodable_types},
 	{"sliding_ring_matches_full", test_sliding_ring_matches_full},
 	{"attn_decode_matches_batch", test_attn_decode_matches_batch},
-	{"q4_wide_rows_load_as_q8", test_q4_wide_rows_load_as_q8},
+	{"wide_rows_stay_quantized", test_wide_rows_stay_quantized},
 	{"kv_carve_refuses_small_arena", test_kv_carve_refuses_small_arena},
 };
 

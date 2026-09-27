@@ -11,11 +11,10 @@ and have no allocator of their own: the application passes the memory, the
 threads and, for llmcpu, the executable memory they use.
 
 - **llmcpu** runs large language models - Gemma, Llama and Qwen, from GGUF
-  files - on an x86-64 processor with AVX2, FMA and F16C, through machine code
-  it JIT-compiles for each matrix shape. A static library, `libllmcpu`, and a
-  command-line app, `llmcpu`, that chats, translates and embeds text offline:
-  C17 too, on libdesktop's `sys` and `web`, which give it its files, threads,
-  executable memory and downloads.
+  files - on an x86-64 processor with AVX2, FMA and F16C. It is a static library,
+  `libllmcpu`, and a command-line app, `llmcpu`, that chats, translates and
+  embeds text offline: C17 too, on libdesktop's `sys` and `web`, which give it
+  its files, threads, executable memory and downloads.
 - **mlp** is a multilayer perceptron in binary32, trained by gradient descent
   with momentum or by Adam, with checkpoints that resume training exactly on
   the same build. ReLU and linear networks are bit-reproducible across the
@@ -25,8 +24,9 @@ Both build on Windows x64 with MSVC and on Linux x64 with GCC; mlp is plain C17
 and needs no particular processor.
 
 **Fresh checkout:** the libraries and C examples [build without the CLI](#build-without-the-cli).
-The `llmcpu` executable needs a compatible sibling `libdesktop` checkout:
-the [published pin](cmake/dd-dependencies.json) predates the C `sys` and `web` targets.
+The `llmcpu` app also builds [libdesktop](https://github.com/ZacWalk/libdesktop),
+from a checkout beside this one or else from the commit
+[pinned here](cmake/dd-dependencies.json), which CMake fetches.
 
 ## llmcpu
 
@@ -34,13 +34,12 @@ the [published pin](cmake/dd-dependencies.json) predates the C `sys` and `web` t
 
 Writing each token means reading every weight of the model once, so speed is
 set mostly by memory bandwidth: llmcpu shrinks the weights to 8 or 4 bits as it
-loads them and streams them through kernels generated for the processor's
-vector instructions. On a desktop PC a 1B model writes 23-45 tokens a second, a
-4B model 6-12. It needs an x86-64 CPU with AVX2, FMA and F16C (Intel Haswell or
+loads them and multiplies them with integer AVX2 kernels. On a desktop PC a 1B
+model writes 28-50 tokens a second and a 4B model 7-14. A mixture of experts
+reads only part of itself for each token, so a 35B one writes about 12, in 22 GB
+of memory. llmcpu needs an x86-64 CPU with AVX2, FMA and F16C (Intel Haswell or
 AMD Excavator and later) and, for a model, under 1 GB of memory for a small one
 and 2-4 GB for a capable 4B one ([measured](docs/models.md#measured-speed)).
-
-With a compatible `libdesktop` beside this checkout:
 
 ```powershell
 .\dd.ps1 run                          # build Release; offers to download a model, then chats
@@ -104,8 +103,8 @@ mlp_model_destroy(model, &alloc);
 
 [price-app](../price-app/README.md)'s DQN agent learns with it.
 [examples/fashion_mnist](examples/fashion_mnist) trains `784 -> 100 -> 50 -> 10`
-on Fashion-MNIST for 30 epochs. With a compatible sibling, `.\dd.ps1 example`
-(or `./dd example`) fetches the data and runs it. Without one, use the
+on Fashion-MNIST for 30 epochs. `.\dd.ps1 example` (or `./dd example`) fetches
+the data and runs it. Without libdesktop, use the
 [standalone build](#build-without-the-cli), run
 `python tools/fetch_fashion_mnist.py` with Python 3, then run
 `build/standalone/fashion_mnist` (`.exe` on Windows) from the repository root.
@@ -151,7 +150,7 @@ libdesktop. To include the tests, configure with `-DBUILD_TESTING=ON` and run
 
 ### Build the CLI with libdesktop
 
-Place the compatible checkout at `../libdesktop`. On Linux, see the
+A checkout at `../libdesktop` is built in place of the pinned commit. On Linux, see the
 [CLI requirements](docs/llmcpu.md#requirements) for its development packages.
 The `dd` wrappers use the matching presets and build the CLI by default:
 

@@ -112,11 +112,14 @@ typedef struct llmcpu_model_layer
 	llmcpu_tensor* proj;               /* [ple_dim, n_embd] */
 	llmcpu_tensor* layer_output_scale; /* [1] */
 
-	/* Mixture of experts (Gemma 4 26B A4B): beside the dense MLP above, a router picks n_expert_used of n_expert small
-	 * gated MLPs per token. Expert weights are stacked [cols, rows, n_expert] and stored as one split-layout matrix per
-	 * expert, back to back (see llmcpu_tensor_expert_matrix). */
+	/* Mixture of experts (Gemma 4 26B A4B, Qwen3.6-35B-A3B): beside the dense MLP above, a router picks n_expert_used of
+	 * n_expert small gated MLPs per token. Expert weights are stacked [cols, rows, n_expert] and stored as one
+	 * split-layout matrix per expert, back to back (see llmcpu_tensor_expert_matrix). In Gemma's layout the router and
+	 * the experts norm their own input and the two outputs have norms of their own; in Qwen's, both read the normed
+	 * state the dense MLP reads, and a sigmoid gate scales the dense MLP's output. */
 	llmcpu_tensor* ffn_gate_inp;        /* [n_embd, n_expert] router (F32) */
-	llmcpu_tensor* ffn_gate_inp_scale;  /* [n_embd] router input scale */
+	llmcpu_tensor* ffn_gate_inp_shexp;  /* [n_embd] the dense MLP's gate; Qwen's layout only */
+	llmcpu_tensor* ffn_gate_inp_scale;  /* [n_embd] router input scale; this and the norms below, Gemma's only */
 	llmcpu_tensor* ffn_gate_up_exps;    /* [n_embd, 2*n_ff_exp, n_expert]: gate rows, then up rows */
 	llmcpu_tensor* ffn_gate_exps;       /* [n_embd, n_ff_exp, n_expert] when gate and up are separate */
 	llmcpu_tensor* ffn_up_exps;         /* [n_embd, n_ff_exp, n_expert] */
@@ -303,8 +306,9 @@ static inline const float* llmcpu_tensor_f32(const llmcpu_tensor* t)
 }
 
 /* The dtype-dispatching gemv: y = T x for a weight of any layout, large ones shared over d's threads. x holds T->ne[0]
- * values and y T->ne[1]. */
-void llmcpu_model_gemv(const llmcpu_tensor* T, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y);
+ * values, y T->ne[1] and squant, for a quantized weight, the llmcpu_quant_floats(T->ne[0]) floats x takes in int8. */
+void llmcpu_model_gemv(const llmcpu_tensor* T, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 squant,
+                       dd_slice_f32 y);
 /* Row `token` of an embedding table (y holds T->ne[0] values), times scale: the token's embedding. */
 void llmcpu_model_embed_row(const llmcpu_tensor* T, dd_slice_f32 y, llmcpu_token token, float scale);
 
@@ -372,7 +376,7 @@ struct llmcpu_model_kv_cache
 	dd_slice_f32 sple_contrib; /* [n_batch, n_embd] */
 	dd_slice_f32 sple_inputs;  /* [n_batch, ple_dim * n_layer] */
 	dd_slice_f32 sple_proj;    /* [n_batch, ple_dim * n_layer]; empty without per_layer_token_embd */
-	dd_slice_f32 sxsum;        /* [n_batch, max_cols/32 + 1]: Q4 per-block sums of x */
+	dd_slice_f32 squant;       /* a quantized gemv's int8 activations: [n_batch, llmcpu_quant_floats(max_cols)] */
 	dd_slice_f32 sq_gate;      /* [n_batch, 2 * max_q_dim]: gated attention, [q | gate] per head */
 	dd_slice_f32 sattn_gate;   /* [n_batch, max_q_dim]: ...and its gate half */
 
@@ -384,13 +388,13 @@ struct llmcpu_model_kv_cache
 	dd_slice_f32 sdn_out;  /* [n_batch, n_v * d_v] */
 
 	/* Mixture-of-experts scratch; empty for dense models. */
-	dd_slice_f32 smoe_in;      /* [n_batch, n_embd]: expert input (pre_ffw_norm_2) */
-	dd_slice_f32 smoe_out;     /* [n_batch, n_embd]: weighted sum of expert outputs */
-	dd_slice_f32 smoe_rows;    /* [n_batch, n_embd]: inputs gathered for one expert */
-	dd_slice_f32 smoe_down;    /* [n_batch, n_embd]: one expert's outputs */
+	dd_slice_f32 smoe_in;   /* [n_batch, n_embd]: the router's input, then the experts' (pre_ffw_norm_2), or in Qwen's
+	                         * layout [n_batch]: the dense MLP's gate, one value a token */
+	dd_slice_f32 smoe_out;  /* [n_batch, n_embd]: weighted sum of expert outputs */
+	dd_slice_f32 smoe_rows; /* [n_batch, n_embd]: inputs gathered for one expert */
+	dd_slice_f32 smoe_down; /* [n_batch, n_embd]: one expert's outputs */
 	dd_slice_f32 smoe_gate_up; /* [n_batch, 2 * max_ff_exp] */
-	dd_slice_f32 smoe_router;  /* [n_embd]: router input of one token */
-	dd_slice_f32 smoe_probs;   /* [n_expert] */
+	dd_slice_f32 smoe_probs;   /* [n_batch, n_expert] */
 	dd_slice_f32 smoe_weight;  /* [n_batch, n_expert_used] */
 	dd_slice_i32 smoe_expert;  /* [n_batch, n_expert_used]: chosen experts */
 	dd_slice_i32 smoe_pairs;   /* [n_batch]: the (token, slot) pairs that chose one expert */

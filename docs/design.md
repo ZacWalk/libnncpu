@@ -1,15 +1,15 @@
 # libnncpu design
 
 libnncpu holds two C17 libraries for AI on the CPU. Neither makes a system call, holds an allocator of its own or
-creates a thread; both follow [c.md](../../dd/docs/c.md#the-language),
-[memory.md](../../dd/docs/memory.md#the-rules) for blocks, scratch and results,
-[threads.md](../../dd/docs/threads.md#the-rules) for the dispatch, and
+creates a thread; both follow [c.md](../../dd/docs/c.md#the-language), [memory.md](../../dd/docs/memory.md#the-rules)
+for blocks, scratch and results, [threads.md](../../dd/docs/threads.md#the-rules) for the dispatch, and
 [dd-h.md](../../dd/docs/dd-h.md#the-statuses) for the statuses. This document records what is particular to them, and
-why. **llmcpu** runs language models from GGUF files with kernels it JIT-compiles for x86-64: the application maps the
-file, passes an allocator and scratch arenas, spreads the work through a `dd_dispatch`, and supplies executable memory,
-a clock and a log through `llmcpu_host`. **mlp** is a multilayer perceptron in binary32 whose order of operations is
-fixed, so a ReLU network gives the same bits on every platform; its caller supplies the seed, the memory and a
-checkpoint's bytes. [llmcpu.md](llmcpu.md) is the app's guide, and [models.md](models.md) the models'.
+why. **llmcpu** runs language models from GGUF files with int8 AVX2 kernels, and with kernels it JIT-compiles for F32
+and BF16 matrices: the application maps the file, passes an allocator and scratch arenas, spreads the work through a
+`dd_dispatch`, and supplies executable memory, a clock and a log through `llmcpu_host`. **mlp** is a multilayer
+perceptron in binary32 whose order of operations is fixed, so a ReLU network gives the same bits on every platform; its
+caller supplies the seed, the memory and a checkpoint's bytes. [llmcpu.md](llmcpu.md) is the app's guide, and
+[models.md](models.md) the models'.
 
 ## The parts
 
@@ -55,7 +55,7 @@ checkpoint's bytes. [llmcpu.md](llmcpu.md) is the app's guide, and [models.md](m
 | session.c | the session: its context, generation, sampling and speculative decoding |
 | nn_ops.c | the kernels in plain C, their dispatch and parallel split, the quantizers |
 | nn_ops_attn.c | attention's split over the threads, and its merges |
-| nn_ops_avx2.c | the FMA and reduction kernels: the only file with intrinsics |
+| nn_ops_avx2.c | the FMA and reduction kernels, and the integer gemvs: the only file with intrinsics |
 | jit_kernel.c, jit_ops.c, jit_buffer.c | the kernels' cache, their builders, the executable region |
 | emitter_x64.c, emitter_avx2.c | the x86-64 and VEX encoders |
 | emitter_x64_win.c, emitter_x64_posix.c | the calling convention's shim |
@@ -166,9 +166,10 @@ otherwise; `split_range` splits it evenly, the remainder over the lowest tasks.
 | --- | --- | --- |
 | BF16 gemv | rows a multiple of 4; rows and cols at least 256 (`LLMCPU_PAR_MIN_DIM`) | groups of 4 rows |
 | BF16 greedy argmax | the same, and cols a multiple of 8 | groups of 4 rows |
-| Q8_0 and Q4 gemvs | rows and cols at least 256 | rows |
+| Q8_0 and Q4 gemvs | rows and cols at least 256 | groups of 8 rows |
 | batched BF16 gemv | at least 64 groups of 4 rows (`LLMCPU_PAR_MIN_BATCH_ROWS`); cols at least 256 | groups of 4 rows |
-| batched Q8_0 and Q4 gemvs | rows at least 64; cols at least 256 | rows |
+| batched Q8_0 and Q4 gemvs | rows at least 64; cols at least 256 | groups of 8 rows |
+| the F32 MoE router | 64K products (`llmcpu_par_min_f32_products`) | rows, one an expert |
 | Gated DeltaNet | several value heads, and 64K floats of state work (`llmcpu_par_min_delta_floats`) | value heads |
 | decoding attention | the span reads 256 KB of K and V (`llmcpu_attn_par_bytes`) | (KV head, key block) pairs |
 | batched attention | several tokens, whose spans read 256 KB in all | tokens, one scratch slot a task |
@@ -176,7 +177,7 @@ otherwise; `split_range` splits it evenly, the remainder over the lowest tasks.
 
 Decoding attention merges the pairs' partials on the calling thread in block order (`decode_merge`), the order a
 serial pass takes, so the path does not change the result. An argmax whose shape the 4-row kernel cannot take writes
-the logits and scans them; the F32 gemv runs on one thread.
+the logits and scans them; an F32 gemv of a single vector runs on one thread.
 
 **A model is immutable once made**, so any number of sessions on any threads may share it, and its dispatch may be
 called from several threads at once: the kernels' cache is sealed and only read, and sessions never touch it, so
@@ -229,14 +230,15 @@ them too, checks first, names the processors it needs and returns 2.
 
 - **Roles**: a tensor loads as a matrix (the gemvs and the embedding rows, in the chosen format), a vector (norms,
   biases, RoPE factors and the MoE router, always F32) or experts (`[cols, rows, n_expert]`: one matrix per expert,
-  back to back). A matrix whose rows are not a multiple of 32 wide stays BF16, and a Q4 matrix whose rows are wider
-  than 32768 loads as Q8_0.
+  back to back). A matrix whose rows are not a multiple of 32 wide loads as BF16.
 - **Q8_0**: each block of 32 has one scale, rounded to BF16 before the block is quantized, so the encoder targets the
   number the kernel multiplies by; values are clamped to ±127.
 - **Q4_S** is asymmetric: w = scale·q + bias, q in [0, 15], with scale (max − min)/15 and bias min, both rounded to
-  BF16. Byte i of a block holds element i in its low nibble and element i + 16 in its high nibble. The gemv takes the
-  block sums of x, computed once for every row in a buffer of `LLMCPU_MAX_XSUM_BLOCKS` (1024), so a Q4 row is at most
-  32768 wide: the loader stores a wider matrix as Q8_0, and the gemv checks it.
+  BF16. Byte i of a block holds element i in its low nibble and element i + 16 in its high nibble.
+- **Activations are int8** where the matrix is Q8_0 or Q4_S: `llmcpu_quantize_x` rounds each vector once, for every row,
+  to int8 with an F32 scale per 32 (the block's largest magnitude over 127), and for Q4_S sums each block for the bias.
+  A block's 32 products then add up exactly in integers, and only its scaled sum is a float. A NaN or an infinity in a
+  vector makes its block's scale the same, so it still reaches every output.
 - **Decoding**: `llmcpu_dequantize_to_f32` reads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K, and
   `encode_chunk` writes the chosen format, in chunks the dispatch shares out ([Threads](#threads)); a type it cannot
   read is `DD_UNSUPPORTED`.
@@ -247,24 +249,24 @@ them too, checks first, names the processors it needs and returns 2.
 
 ## The JIT
 
-**Every gemv kernel is emitted for its shape** while the model loads, into one region of executable memory from the
-host, and the region is sealed before any kernel runs. There are eight families (`LLMCPU_JIT_FAMILY_COUNT`):
+**The F32 and BF16 gemv kernels are emitted for their shapes** while the model loads, into one region of executable
+memory from the host, and the region is sealed before any kernel runs. Q8_0 and Q4_S matrices need none: their integer
+kernels are intrinsics in nn_ops_avx2.c ([Batches](#batches)), so a model with only those takes no region. There are
+four families (`LLMCPU_JIT_FAMILY_COUNT`):
 
 | Family | Keyed by | For |
 | --- | --- | --- |
 | `LLMCPU_JIT_DOT_F32` | nothing: the length is an argument | dot products |
 | `LLMCPU_JIT_GEMV_F32` | rows and cols | F32 matrices |
 | `LLMCPU_JIT_GEMV_BF16W`, `LLMCPU_JIT_GEMV_BF16W_4ROW` | rows and cols | BF16 matrices: any rows, or 4 rows at a time |
-| `LLMCPU_JIT_GEMV_Q8_0_1ROW`, `LLMCPU_JIT_GEMV_Q8_0_3TOK` | cols | Q8_0 rows: one token, or three at once |
-| `LLMCPU_JIT_GEMV_Q4_S_1ROW`, `LLMCPU_JIT_GEMV_Q4_S_3TOK` | cols | Q4 rows: one token, or three at once |
 
-- **What a matrix needs** (`bf16_needs`, `quant_needs`): a BF16 matrix whose rows are a multiple of 4 uses the 4-row
+- **What a matrix needs** (`bf16_needs`): a BF16 matrix whose rows are a multiple of 4 uses the 4-row
   kernel, else the plain one, and the 4-row kernel also serves the parallel and batched paths; one whose cols are not a
-  multiple of 8 gets no kernel and runs in plain C. A quantized matrix gets a 1-row and a 3-token kernel; cols that are
-  not a multiple of 32 are `DD_MALFORMED`. F32 and empty matrices leave their `LLMCPU_KERNEL_SLOTS` (3) null.
+  multiple of 8 gets no kernel and runs in plain C. Every other matrix leaves its `LLMCPU_KERNEL_SLOTS` (2) null; a
+  quantized one whose cols are not a multiple of 32 is `DD_MALFORMED`.
 - **The flow** (`prepare_kernels`): `llmcpu_jit_plan_add` counts each matrix's distinct keys in an open-addressing
   table; `llmcpu_jit_cache_init` takes the table from the block and one region of `LLMCPU_JIT_KERNEL_MAX` (1024) bytes
-  a key from the host, which always holds the kernels, the largest being 589 bytes; `llmcpu_jit_prepare_matrix` emits
+  a key from the host, more than any kernel takes; `llmcpu_jit_prepare_matrix` emits
   each kernel a matrix needs that the cache lacks, packed after the one before, and fills the matrix's slots;
   `llmcpu_jit_seal` seals the region once. Emitting runs on the calling thread, after the weights are decoded.
 - **The host's memory** is read-write until `exec_seal` makes it read-execute and never writable again, then
@@ -287,9 +289,8 @@ host, and the region is sealed before any kernel runs. There are eight families 
 
 **The kernels** make no calls and follow the Win64 convention on every platform; on Linux
 `llmcpu_x64_emit_win64_arg_shuffle` moves the System V arguments into Win64's registers first. Each keeps four
-accumulators, since one would leave a thread waiting on each 4-cycle FMA, and ends with `vzeroupper`. The 3-token
-kernels use ymm0 to ymm11, saving xmm6 to xmm15 as Win64 requires, and give each token the 1-row kernel's bits. A
-change in the order of operations is a change in the arithmetic.
+accumulators, since one would leave a thread waiting on each 4-cycle FMA, and ends with `vzeroupper`. A change in the
+order of operations is a change in the arithmetic.
 
 **The app's host** (host.c) takes the memory from `sys`: `sys_pages_reserve` and a read-write commit, then
 `sys_pages_protect` to read-execute, `sys_icache_flush`, and `sys_pages_release`; the clock is `sys_monotonic_ns`.
@@ -309,24 +310,27 @@ when the tokens do not fit the cache, which is unchanged on failure.
 - **Shared K/V** (Gemma 4): `attention.shared_kv_layers` trailing layers read the cache of the last layer of their kind,
   global or sliding, that owns one; layers [0, `n_layer_kv`) own theirs, and a drafter owns none. A bidirectional model
   that shares K/V is `DD_UNSUPPORTED`.
-- **Mixture of experts** (Gemma 4): `llmcpu_moe_top_k` picks the experts, a tie going to the lower index, and
-  renormalises their weights. Each chosen expert runs once over every token of the batch that chose it, so its weights
-  stream once a batch; the dense MLP is the shared expert, and the two halves are normalised apart, then summed. A
-  model has at most `LLMCPU_MAX_EXPERTS` (512).
-- **Gated DeltaNet** (qwen35): the recurrent layers are those `attention.recurrent_layers` names, else every layer but
-  each `full_attention_interval`th (4 when unset). Their state sums the whole history, so position 0 clears it and
-  going back takes `llmcpu_model_state_save` and `llmcpu_model_state_restore` ([The session](#the-session)), even when
-  a one-tap convolution has no history of its own.
+- **Mixture of experts** (Gemma 4, qwen35moe): `llmcpu_moe_top_k` picks the experts, a tie going to the lower index,
+  and renormalises their weights. Each chosen expert runs once over every token of the batch that chose it, so its
+  weights stream once a batch. The dense MLP is the shared expert: Gemma normalises the two halves apart and sums them;
+  Qwen, whose router and experts read the same normed state as the shared expert, scales the shared half by a sigmoid
+  gate of that state and has no norms of its own. A model has at most `LLMCPU_MAX_EXPERTS` (512).
+- **Gated DeltaNet** (qwen35, qwen35moe): the recurrent layers are those `attention.recurrent_layers` names, else every
+  layer but each `full_attention_interval`th (4 when unset). Their state sums the whole history, so position 0 clears it
+  and going back takes `llmcpu_model_state_save` and `llmcpu_model_state_restore` ([The session](#the-session)), even
+  when a one-tap convolution has no history of its own.
 - **Embeddings** (`llmcpu_model_embed`): a bidirectional pass over at most `LLMCPU_EMBED_MAX_TOKENS` (8192), pooled
   and projected; `out.len` keeps a prefix of the vector (Matryoshka), scaled to unit length.
 
 ### Batches
 
 A prompt is evaluated `LLMCPU_PREFILL_BATCH` (16) tokens at a time, and **a batch row has decoding's bits**, which is
-what lets speculative decoding change nothing. The 3-token kernels read each weight row once for three tokens and give
-each token the 1-row kernel's bits. Attention runs in `LLMCPU_ATTN_BLOCK` blocks of keys aligned to absolute
-positions, and each block's partials - a weighted sum of V, a maximum and a sum of weights - merge in block order
-whatever the path. No fast-math lets the compiler reorder them. Greedy decoding with a BF16 output matrix runs
+what lets speculative decoding change nothing. A Q8_0 or Q4_S batch takes eight rows at a time: 32 blocks of them are
+packed so that a vector register holds four weights of each row, and every token of the batch reads the packed tile,
+four tokens at a time. A single token reads its rows unpacked, one stream of memory; the block sums are exact integers
+and both paths add them in block order, so the bits agree. Attention runs in `LLMCPU_ATTN_BLOCK` blocks of keys aligned
+to absolute positions, and each block's partials - a weighted sum of V, a maximum and a sum of weights - merge in block
+order whatever the path. No fast-math lets the compiler reorder them. Greedy decoding with a BF16 output matrix runs
 `llmcpu_gemv_bf16w_argmax_f32x`, which keeps a running argmax instead of the logits, a tie going to the lower row.
 
 ## The session
@@ -446,9 +450,10 @@ test-temp/fashion_mnist, and `fashion_mnist.cleanup` removes them. `runs`, `load
   `llmcpu_threads`, the data types); model.c (`load_run`, `decode_task`, `encode_chunk`, `prepare_kernels`); model.h
   (`llmcpu_model_kv_plan_make`, `llmcpu_model_kv_carve`, `llmcpu_model_draft_link`, `llmcpu_model_kv_rewind`,
   `llmcpu_model_attn_span`, `llmcpu_model_state_save`); model_forward.c (`layer_forward`, `llmcpu_model_embed`);
-  nn_ops.c (`tasks_for`, `split_range`, `llmcpu_moe_top_k`, the quantizers); nn_ops_attn.c (`decode_merge`);
+  nn_ops.c (`tasks_for`, `split_range`, `llmcpu_moe_top_k`, `llmcpu_gemv_f32_batch`, the weight quantizers);
+  nn_ops_avx2.c (`llmcpu_quantize_x`, the int8 kernels); nn_ops_attn.c (`decode_merge`);
   session.c (`save_recurrent`, `rollback`, `refresh`, `gen_speculate`).
-- **The JIT**: jit_kernel.h and jit_kernel.c (`bf16_needs`, `quant_needs`, `jit_place`, `jit_fn_at`,
+- **The JIT**: jit_kernel.h and jit_kernel.c (`bf16_needs`, `jit_place`, `jit_fn_at`,
   `llmcpu_jit_seal`); jit_ops.h (`LLMCPU_JIT_MAX_DIM`) and jit_ops.c (`jit_done`); jit_buffer.c; emitter_x64.c;
   emitter_x64_posix.c; atomic.h.
 - **mlp**: src/libmlp/mlp.h; mlp.c; mlp_model.h; network.c (`mlp_network_step`); checkpoint.c; the golden bits in

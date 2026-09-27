@@ -856,6 +856,23 @@ static bool test_url_names(dd_string url, dd_string file)
 	       memcmp(url.p + url.len - file.len, file.p, file.len) == 0;
 }
 
+/* The revision a catalogue URL pins: what lies between "/resolve/" and the next slash. */
+static dd_string test_url_revision(dd_string url)
+{
+	static const dd_string mark = DD_STR("/resolve/");
+	for (size_t at = 0; at + mark.len < url.len; ++at)
+	{
+		if (memcmp(url.p + at, mark.p, mark.len) == 0)
+		{
+			const uint8_t* p = url.p + at + mark.len;
+			const size_t left = url.len - at - mark.len;
+			const uint8_t* end = (const uint8_t*)memchr(p, '/', left);
+			return dd_string_make(p, end != NULL ? (size_t)(end - p) : left);
+		}
+	}
+	return dd_string_make(NULL, 0);
+}
+
 static bool test_lower_hex(dd_string text, size_t size)
 {
 	if (text.len != size)
@@ -891,10 +908,7 @@ static void test_models_catalogue(dd_test* t)
 		bool fits = !app_is_drafter_file(e->file);
 		DD_EXPECT(t, e->name.len != 0 && e->description.len != 0 && e->bytes > 0);
 		DD_EXPECT(t, e->url.len > https.len && memcmp(e->url.p, https.p, https.len) == 0);
-		if (DD_EXPECT(t, test_url_names(e->url, e->file) && e->url.len > e->file.len + 41))
-		{
-			DD_EXPECT(t, test_lower_hex(dd_string_make(e->url.p + e->url.len - e->file.len - 41, 40), 40));
-		}
+		DD_EXPECT(t, test_url_names(e->url, e->file) && test_lower_hex(test_url_revision(e->url), 40));
 		DD_EXPECT(t, test_lower_hex(e->sha256, 64));
 		DD_EXPECT(t, app_find_catalog_entry(e->name) == e && app_find_catalog_entry(e->file) == e);
 		for (size_t j = 0; j < all.len; ++j)
@@ -1890,6 +1904,7 @@ static void test_devtools_architectures(dd_test* t)
 	DD_EXPECT(t, app_architecture_supported(test_s("gemma3")) && app_architecture_supported(test_s("gemma4")) &&
 	                 app_architecture_supported(test_s("llama")) && app_architecture_supported(test_s("qwen2")));
 	DD_EXPECT(t, app_architecture_supported(test_s("qwen3")) && app_architecture_supported(test_s("qwen35")) &&
+	                 app_architecture_supported(test_s("qwen35moe")) &&
 	                 app_architecture_supported(test_s("gemma-embedding")) &&
 	                 app_architecture_supported(test_s("gemma-embedding2")) &&
 	                 app_architecture_supported(test_s("gemma4-assistant")));
@@ -2122,10 +2137,11 @@ static void test_devtools_inspect_model(dd_test* t)
 			DD_EXPECT_EQ_I64(t, 0, app_run_devtool(&test_app));
 			const dd_view_u8 out = test_out(&c);
 			(void)test_expect_has(t, out, "\nname:         (none)\n\ntensor types (0 unique, 0 B total):\n", __LINE__);
-			(void)test_expect_has(t, out,
-			                      "\n  architecture supported: no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, "
-			                      "qwen35, gemma-embedding, gemma-embedding2 and gemma4-assistant drafters)\n",
-			                      __LINE__);
+			(void)
+				test_expect_has(t, out,
+			                    "\n  architecture supported: no  (llmcpu runs gemma3, gemma4, llama, qwen2, qwen3, "
+			                    "qwen35, qwen35moe, gemma-embedding, gemma-embedding2 and gemma4-assistant drafters)\n",
+			                    __LINE__);
 			DD_EXPECT(t, !test_has(out, "vocab:"));
 			test_app_end(t, &c);
 		}

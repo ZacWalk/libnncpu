@@ -275,13 +275,14 @@ static void test_jit_gemv_cache_reuse(dd_test* t)
 	{
 		return;
 	}
-	/* The plan counts distinct keys: a Q8_0 matrix's kernels are keyed by its columns, so two of one width share
-	 * them. */
+	/* The plan counts distinct keys: each BF16 matrix has a kernel of its own shape, and two of one width share the
+	 * four-row one. A quantized matrix takes none. */
 	llmcpu_test_arena(t, &scratch);
-	llmcpu_jit_plan_init(&plan, &scratch, 2);
+	llmcpu_jit_plan_init(&plan, &scratch, 3);
+	llmcpu_jit_plan_add(&plan, LLMCPU_TYPE_BF16, 16, 64);
+	llmcpu_jit_plan_add(&plan, LLMCPU_TYPE_BF16, 32, 64);
 	llmcpu_jit_plan_add(&plan, LLMCPU_TYPE_Q8_0, 16, 64);
-	llmcpu_jit_plan_add(&plan, LLMCPU_TYPE_Q8_0, 32, 64);
-	DD_EXPECT_EQ_U64(t, 2, llmcpu_jit_plan_count(&plan));
+	DD_EXPECT_EQ_U64(t, 3, llmcpu_jit_plan_count(&plan));
 	dd_arena_free(&scratch);
 
 	/* Ensuring a key the cache holds adds nothing, so two distinct keys fit a cache of two. */
@@ -306,33 +307,6 @@ static void test_jit_gemv_cache_reuse(dd_test* t)
 	DD_EXPECT(t, k.state.regions == 0);
 }
 
-/* The register-general encoders against hand-assembled bytes: extended registers in every VEX field, SIB with and
- * without an index, and RSP as a base. */
-static void test_emitter_high_registers(dd_test* t)
-{
-	static const uint8_t want[] = {
-		0xC4, 0x42, 0x15, 0xB8, 0x44, 0x82, 0x20, /* vfmadd231ps ymm8, ymm13, [r10+rax*4+32] */
-		0xC4, 0xC1, 0x05, 0x72, 0xF5, 0x1C,       /* vpslld ymm15, ymm13, 28 */
-		0xC4, 0xE1, 0x78, 0x11, 0x7C, 0x24, 0x10, /* vmovups [rsp+16], xmm7 */
-		0xC4, 0x22, 0x7D, 0x21, 0x2C, 0x19,       /* vpmovsxbd ymm13, [rcx+r11] */
-		0xC4, 0x43, 0x7D, 0x19, 0xC1, 0x01,       /* vextractf128 xmm9, ymm8, 1 */
-		0x4C, 0x8B, 0x52, 0x08,                   /* mov r10, [rdx+8] */
-	};
-	uint8_t buf[256];
-	llmcpu_x64_emitter e;
-	dd_slice_u8 code;
-	llmcpu_x64_emitter_init(&e, dd_slice_u8_make(buf, sizeof buf));
-	llmcpu_avx2_g_vfmadd231ps(&e, LLMCPU_YMM8, LLMCPU_YMM13, llmcpu_vmem_index(LLMCPU_GPR_R10, LLMCPU_GPR_RAX, 2, 32));
-	llmcpu_avx2_g_vpslld(&e, LLMCPU_YMM15, LLMCPU_YMM13, 28);
-	llmcpu_avx2_g_vmovups_xmm_store(&e, llmcpu_vmem_base(LLMCPU_GPR_RSP, 16), LLMCPU_YMM7);
-	llmcpu_avx2_g_vpmovsxbd(&e, LLMCPU_YMM13, llmcpu_vmem_index(LLMCPU_GPR_RCX, LLMCPU_GPR_R11, 0, 0));
-	llmcpu_avx2_g_vextractf128(&e, LLMCPU_YMM9, LLMCPU_YMM8, 1);
-	llmcpu_x64_mov_r64_load_disp8(&e, LLMCPU_GPR_R10, LLMCPU_GPR_RDX, 8);
-	code = llmcpu_x64_emitter_code(&e);
-	DD_EXPECT(t, !e.overflow);
-	DD_EXPECT_BYTES(t, dd_view_u8_make(want, sizeof want), dd_slice_u8_view(code));
-}
-
 /* An emitter writes nothing past its slice: what does not fit is dropped, and overflow stays set. */
 static void test_emitter_overflow(dd_test* t)
 {
@@ -346,13 +320,9 @@ static void test_emitter_overflow(dd_test* t)
 }
 
 static const dd_test_case llmcpu_jit_cases[] = {
-	{"jit_return_42", test_jit_return_42},
-	{"jit_add_two_ints", test_jit_add_two_ints},
-	{"jit_host_refusals", test_jit_host_refusals},
-	{"jit_dot_f32", test_jit_dot_f32},
-	{"jit_gemv_f32", test_jit_gemv_f32},
-	{"jit_gemv_cache_reuse", test_jit_gemv_cache_reuse},
-	{"emitter_high_registers", test_emitter_high_registers},
+	{"jit_return_42", test_jit_return_42},         {"jit_add_two_ints", test_jit_add_two_ints},
+	{"jit_host_refusals", test_jit_host_refusals}, {"jit_dot_f32", test_jit_dot_f32},
+	{"jit_gemv_f32", test_jit_gemv_f32},           {"jit_gemv_cache_reuse", test_jit_gemv_cache_reuse},
 	{"emitter_overflow", test_emitter_overflow},
 };
 

@@ -808,7 +808,28 @@ static const char* tiny_name(tiny_name_buf* buffer, int32_t layer, const char* w
 	return buffer->text;
 }
 
-void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, const char* extra)
+/* A stack of n_expert matrices, [ne0, ne1, n_expert]. */
+static void tiny_experts(llmcpu_test_gguf* g, llmcpu_test_random* r, const char* name, uint64_t ne0, uint64_t ne1,
+                         uint64_t n_expert, float scale)
+{
+	tiny_random(g, r, name, ne0, ne1 * n_expert, scale);
+	if (!g->failed)
+	{
+		llmcpu_test_tensor* tensor = &g->tensors[g->n_tensors - 1];
+		tensor->n_dims = 3;
+		tensor->ne[1] = ne1;
+		tensor->ne[2] = n_expert;
+	}
+}
+
+/* qwen35.<what> or qwen35moe.<what>, formatted into a buffer of the caller's. */
+static const char* tiny_key(tiny_name_buf* buffer, bool moe, const char* what)
+{
+	(void)snprintf(buffer->text, sizeof buffer->text, "%s.%s", moe ? "qwen35moe" : "qwen35", what);
+	return buffer->text;
+}
+
+static void tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, bool moe, const char* extra)
 {
 	enum
 	{
@@ -827,24 +848,29 @@ void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, con
 	static const uint8_t recurrent[5] = {1, 1, 1, 0, 0};
 	llmcpu_test_random r = llmcpu_test_random_make(35);
 	tiny_name_buf name;
-	llmcpu_test_gguf_str(g, "general.architecture", "qwen35");
-	llmcpu_test_gguf_u32(g, "qwen35.block_count", Q35_N_LAYER + 1);
-	llmcpu_test_gguf_u32(g, "qwen35.nextn_predict_layers", 1);
-	llmcpu_test_gguf_u32(g, "qwen35.context_length", 256);
-	llmcpu_test_gguf_u32(g, "qwen35.embedding_length", Q35_N_EMBD);
-	llmcpu_test_gguf_u32(g, "qwen35.feed_forward_length", Q35_N_FF);
-	llmcpu_test_gguf_u32(g, "qwen35.attention.head_count", Q35_N_HEAD);
-	llmcpu_test_gguf_u32(g, "qwen35.attention.head_count_kv", Q35_N_KV);
-	llmcpu_test_gguf_u32(g, "qwen35.attention.key_length", Q35_HEAD_DIM);
-	llmcpu_test_gguf_f32(g, "qwen35.attention.layer_norm_rms_epsilon", 1e-6f);
-	llmcpu_test_gguf_f32(g, "qwen35.rope.freq_base", 10000.0f);
-	llmcpu_test_gguf_u32(g, "qwen35.rope.dimension_count", 16);
-	llmcpu_test_gguf_u32(g, "qwen35.ssm.conv_kernel", conv_kernel);
-	llmcpu_test_gguf_u32(g, "qwen35.ssm.state_size", Q35_D_K);
-	llmcpu_test_gguf_u32(g, "qwen35.ssm.group_count", Q35_N_K);
-	llmcpu_test_gguf_u32(g, "qwen35.ssm.time_step_rank", Q35_N_V);
-	llmcpu_test_gguf_u32(g, "qwen35.ssm.inner_size", Q35_V_DIM);
-	llmcpu_test_gguf_bools(g, "qwen35.attention.recurrent_layers", dd_view_u8_make(recurrent, 5));
+	llmcpu_test_gguf_str(g, "general.architecture", moe ? "qwen35moe" : "qwen35");
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "block_count"), Q35_N_LAYER + 1);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "nextn_predict_layers"), 1);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "context_length"), 256);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "embedding_length"), Q35_N_EMBD);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "feed_forward_length"), Q35_N_FF);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "attention.head_count"), Q35_N_HEAD);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "attention.head_count_kv"), Q35_N_KV);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "attention.key_length"), Q35_HEAD_DIM);
+	llmcpu_test_gguf_f32(g, tiny_key(&name, moe, "attention.layer_norm_rms_epsilon"), 1e-6f);
+	llmcpu_test_gguf_f32(g, tiny_key(&name, moe, "rope.freq_base"), 10000.0f);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "rope.dimension_count"), 16);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "ssm.conv_kernel"), conv_kernel);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "ssm.state_size"), Q35_D_K);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "ssm.group_count"), Q35_N_K);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "ssm.time_step_rank"), Q35_N_V);
+	llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "ssm.inner_size"), Q35_V_DIM);
+	llmcpu_test_gguf_bools(g, tiny_key(&name, moe, "attention.recurrent_layers"), dd_view_u8_make(recurrent, 5));
+	if (moe)
+	{
+		llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "expert_count"), LLMCPU_TEST_TINY_EXPERTS);
+		llmcpu_test_gguf_u32(g, tiny_key(&name, moe, "expert_used_count"), LLMCPU_TEST_TINY_EXPERTS_USED);
+	}
 	tiny_vocab(g, "qwen35");
 
 	tiny_random(g, &r, "token_embd.weight", Q35_N_EMBD, LLMCPU_TEST_TINY_VOCAB, 0.5f);
@@ -853,9 +879,22 @@ void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, con
 	{
 		tiny_gamma(g, &r, tiny_name(&name, li, "attn_norm.weight"), Q35_N_EMBD);
 		tiny_gamma(g, &r, tiny_name(&name, li, "post_attention_norm.weight"), Q35_N_EMBD);
-		tiny_random(g, &r, tiny_name(&name, li, "ffn_gate.weight"), Q35_N_EMBD, Q35_N_FF, 0.15f);
-		tiny_random(g, &r, tiny_name(&name, li, "ffn_up.weight"), Q35_N_EMBD, Q35_N_FF, 0.15f);
-		tiny_random(g, &r, tiny_name(&name, li, "ffn_down.weight"), Q35_N_FF, Q35_N_EMBD, 0.1f);
+		tiny_random(g, &r, tiny_name(&name, li, moe ? "ffn_gate_shexp.weight" : "ffn_gate.weight"), Q35_N_EMBD,
+		            Q35_N_FF, 0.15f);
+		tiny_random(g, &r, tiny_name(&name, li, moe ? "ffn_up_shexp.weight" : "ffn_up.weight"), Q35_N_EMBD, Q35_N_FF,
+		            0.15f);
+		tiny_random(g, &r, tiny_name(&name, li, moe ? "ffn_down_shexp.weight" : "ffn_down.weight"), Q35_N_FF,
+		            Q35_N_EMBD, 0.1f);
+		if (moe)
+		{
+			const uint64_t n_expert = LLMCPU_TEST_TINY_EXPERTS;
+			const uint64_t n_ff_exp = LLMCPU_TEST_TINY_EXPERT_FF;
+			tiny_random(g, &r, tiny_name(&name, li, "ffn_gate_inp.weight"), Q35_N_EMBD, n_expert, 0.2f);
+			tiny_random(g, &r, tiny_name(&name, li, "ffn_gate_inp_shexp.weight"), Q35_N_EMBD, 0, 0.2f);
+			tiny_experts(g, &r, tiny_name(&name, li, "ffn_gate_exps.weight"), Q35_N_EMBD, n_ff_exp, n_expert, 0.3f);
+			tiny_experts(g, &r, tiny_name(&name, li, "ffn_up_exps.weight"), Q35_N_EMBD, n_ff_exp, n_expert, 0.3f);
+			tiny_experts(g, &r, tiny_name(&name, li, "ffn_down_exps.weight"), n_ff_exp, Q35_N_EMBD, n_expert, 0.2f);
+		}
 		if (li < 3)
 		{
 			const dd_slice_f32 a = llmcpu_test_gguf_tensor(g, tiny_name(&name, li, "ssm_a"), Q35_N_V, 0);
@@ -891,6 +930,16 @@ void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, con
 			one.p[0] = 1.0f;
 		}
 	}
+}
+
+void llmcpu_test_gguf_tiny_qwen35(llmcpu_test_gguf* g, uint32_t conv_kernel, const char* extra)
+{
+	tiny_qwen35(g, conv_kernel, false, extra);
+}
+
+void llmcpu_test_gguf_tiny_qwen35moe(llmcpu_test_gguf* g)
+{
+	tiny_qwen35(g, 4, true, NULL);
 }
 
 static void tiny_qwen3(llmcpu_test_gguf* g, int32_t window, uint32_t n_ff)

@@ -25,6 +25,16 @@ static const app_catalog_entry app_catalog_entries[] = {
             "bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf"),
      UINT64_C(4977171584), DD_STR("85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"),
      DD_STR("Gemma 4 E4B instruct, 4-bit: stronger again, about 5x slower")},
+	{DD_STR("gemma-4-e4b-qat-q4"), DD_STR("gemma-4-E4B_q4_0-it.gguf"),
+     DD_STR("https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/"
+            "4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf"),
+     UINT64_C(5154941280), DD_STR("676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee"),
+     DD_STR("Gemma 4 E4B trained for 4-bit weights by Google: E4B's best quality under --q4")},
+	{DD_STR("gemma-4-12b-q4km"), DD_STR("gemma-4-12b-it-Q4_K_M.gguf"),
+     DD_STR("https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/"
+            "fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q4_K_M.gguf"),
+     UINT64_C(7121861440), DD_STR("0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"),
+     DD_STR("Gemma 4 12B instruct, 4-bit: between E4B and 26B A4B; run with --q4 and 16 GB of RAM")},
 	{DD_STR("gemma-4-26b-a4b-q4km"), DD_STR("gemma-4-26B-A4B-it-Q4_K_M.gguf"),
      DD_STR("https://huggingface.co/lmstudio-community/gemma-4-26B-A4B-it-GGUF/resolve/"
             "f6e6747823b2912661935db7e0009287c4838073/gemma-4-26B-A4B-it-Q4_K_M.gguf"),
@@ -55,6 +65,11 @@ static const app_catalog_entry app_catalog_entries[] = {
             "a316ea527fde32c12487be7574e2db5ac2ad2a7e/Qwen3.8-27B-Q4_K_M.gguf"),
      UINT64_C(18973870528), DD_STR("c600de0300ae8a0eb3a6c0b8b5561b8b96f16bd2c863c2a66c42de29d391a747"),
      DD_STR("Qwen 3.8 27B, 4-bit: Alibaba's newest open dense model; run with --q4 and 24 GB of RAM")},
+	{DD_STR("qwen3.6-35b-a3b-q4km"), DD_STR("Qwen3.6-35B-A3B-Q4_K_M.gguf"),
+     DD_STR("https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/"
+            "52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a/Qwen3.6-35B-A3B-Q4_K_M.gguf"),
+     UINT64_C(20542732576), DD_STR("f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8"),
+     DD_STR("Qwen 3.6 35B A3B (mixture of experts), 4-bit: a large Qwen that runs fast; use --q4 and 32 GB of RAM")},
 	{DD_STR("gemma-3-270m-q8"), DD_STR("gemma-3-270m-it-Q8_0.gguf"),
      DD_STR("https://huggingface.co/ggml-org/gemma-3-270m-it-GGUF/resolve/"
             "e7647be17ae1108f2f605ed061ca0608b171afff/gemma-3-270m-it-Q8_0.gguf"),
@@ -95,6 +110,11 @@ static const app_catalog_entry app_catalog_entries[] = {
             "8903cb408c7df39cde2ed15fac397e6d7be92951/mtp-gemma-4-E4B-it-Q8_0.gguf"),
      UINT64_C(98653280), DD_STR("f38ae62962657c7a6303c49bbb147e9ae23634e911cfa532fac0818c2e18b665"),
      DD_STR("MTP drafter for Gemma 4 E4B: faster replies, used automatically")},
+	{DD_STR("mtp-gemma-4-12b-q8"), DD_STR("mtp-gemma-4-12b-it-Q8_0.gguf"),
+     DD_STR("https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/"
+            "fc034cfff751157913579611efad8462ac1be606/MTP/mtp-gemma-4-12b-it-Q8_0.gguf"),
+     UINT64_C(465109248), DD_STR("145db9094bc0f85f1701e255a2ed216dcc9800fc8bc8631ad00905b456bd451b"),
+     DD_STR("MTP drafter for Gemma 4 12B: faster replies, used automatically")},
 	{DD_STR("mtp-gemma-4-26b-a4b-q8"), DD_STR("mtp-gemma-4-26B-A4B-it-Q8_0.gguf"),
      DD_STR("https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/"
             "1ca99aae748b4b01f609fa51eb23682ee5f00b85/mtp-gemma-4-26B-A4B-it-Q8_0.gguf"),

@@ -138,14 +138,13 @@ typedef void (*llmcpu_kernel_fn)(void);
 
 typedef enum llmcpu_kernel_slot
 {
-	LLMCPU_KERNEL_ROW = 0,  /* one row of a matrix-vector product */
-	LLMCPU_KERNEL_ROW4 = 1, /* four rows at once */
-	LLMCPU_KERNEL_TOK3 = 2  /* a three-token batch */
+	LLMCPU_KERNEL_ROW = 0, /* one row of a matrix-vector product */
+	LLMCPU_KERNEL_ROW4 = 1 /* four rows at once */
 } llmcpu_kernel_slot;
 
 enum
 {
-	LLMCPU_KERNEL_SLOTS = 3 /* the kernel slots of a weight: one for each family the JIT builds for it */
+	LLMCPU_KERNEL_SLOTS = 2 /* the kernel slots of a weight: one for each family the JIT builds for it */
 };
 
 /* A weight's descriptor, held in the model's block. `data` points into the GGUF mapping or into the decoded weights in

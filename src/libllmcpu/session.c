@@ -1198,7 +1198,7 @@ static void ensure_logits(llmcpu_session* s)
 	{
 		return;
 	}
-	llmcpu_model_logits(s->model, llmcpu_slice_f32_view(s->hidden), s->cache.perf, s->logits);
+	llmcpu_model_logits(s->model, llmcpu_slice_f32_view(s->hidden), &s->cache, s->logits);
 	s->logits_valid = true;
 }
 
@@ -1286,7 +1286,7 @@ static dd_status sample_token(llmcpu_session* s, const llmcpu_sampler_params* p,
 		}
 		else
 		{
-			*token = llmcpu_model_argmax(s->model, llmcpu_slice_f32_view(s->hidden), s->cache.perf, s->logits);
+			*token = llmcpu_model_argmax(s->model, llmcpu_slice_f32_view(s->hidden), &s->cache, s->logits);
 		}
 	}
 	else

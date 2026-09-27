@@ -12,7 +12,7 @@ how they work inside, and [models.md](models.md) what loads and how fast it runs
   AMD Excavator, or newer. llmcpu checks at startup and says so when the CPU falls short. It uses no GPU, and does not
   run on ARM.
 - **OS**: 64-bit Windows or Linux.
-- **Memory**: under 1 GB for the small models, and about 16 GB with `--q4` for the largest; see
+- **Memory**: under 1 GB for the small models, and about 20 GB with `--q4` for the largest; see
   [choosing a model](#choosing-a-model).
 - **To build on Windows**: Visual Studio with its x64 C compiler (the component
   `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`), CMake 3.21 or later and Ninja. `dd.ps1` finds Visual Studio
@@ -21,9 +21,8 @@ how they work inside, and [models.md](models.md) what loads and how fast it runs
   fontconfig, FreeType, the X11 and Wayland headers, libcurl and the rest of the list in `.github/workflows/ci.yml`.
 - **Dependency**: the app builds libdesktop's `sys` and `web` layers (`libdesktop::sys`, `libdesktop::web`) from the
   sibling checkout `../libdesktop` when there is one, else from the commit `cmake/dd-dependencies.json` pins
-  ([dependencies](../../dd/docs/build.md#dependencies)). That commit predates both targets, so without a compatible
-  sibling the app's configure stops with an error. `-DLIBNNCPU_APPS=OFF` builds without it; the libraries have no
-  dependencies.
+  ([dependencies](../../dd/docs/build.md#dependencies)). `-DLIBNNCPU_APPS=OFF` builds without it; the libraries have
+  no dependencies.
 
 ## Choosing a model
 
@@ -44,7 +43,10 @@ linked subfolders.
 | `qwen3-4b-2507-q4km` | 2.5 GB | 4.0 GB | 2.3 GB | an all-attention Qwen that answers without thinking |
 | `qwen3.5-4b-q4km` | 2.7 GB | 4.2 GB | 2.5 GB | |
 | `gemma-4-e4b-q4km` | 5.0 GB | 7.4 GB | 4.3 GB | |
+| `gemma-4-e4b-qat-q4` | 5.2 GB | 7.4 GB | 4.3 GB | the same model trained for 4-bit weights: better under `--q4` |
+| `gemma-4-12b-q4km` | 7.1 GB | 11.8 GB | 6.9 GB | between E4B and 26B A4B; use `--q4` |
 | `gemma-4-26b-a4b-q4km` | 16.8 GB | about 25 GB | 14.7 GB | mixture of experts: a 26B model at 4B speed; use `--q4` |
+| `qwen3.6-35b-a3b-q4km` | 20.5 GB | about 34 GB | 20.2 GB | mixture of experts: a 35B model at small-model speed; use `--q4` |
 | `qwen3.8-27b-q4km` | 19.0 GB | 27 GB | 16 GB | the strongest here, and slow; use `--q4` |
 | `translategemma-4b-q4km` | 2.5 GB | 3.8 GB | 2.3 GB | translates between 55 languages: `--translate en:de` |
 | `functiongemma-270m-q8` | 0.3 GB | 0.3 GB | 0.2 GB | function calls ([function_call.c](../examples/function_call.c)) |
@@ -54,22 +56,24 @@ linked subfolders.
 - **Speed**: [models.md](models.md#measured-speed) has each model's measured speeds, and
   [getting the best speed](#getting-the-best-speed) what sets them.
 - **RAM** is the weights as llmcpu holds them. It re-encodes them while it loads, to 8 bits by default, so a 4-bit
-  download takes about 1.5 times its file size; `--q4` keeps them near the file size and is about 1.6 times faster, at
+  download takes about 1.5 times its file size; `--q4` keeps them near the file size and is about 1.5 times as fast, at
   some cost in quality ([weights](design.md#weights)).
 - **The conversation's K/V cache** comes on top, and `-v` prints its size. At the default 4096-token context it is
   about 33 MB for Gemma 3 1B and Gemma 4 E2B, 128 MB for Llama 3.2 1B, 225 MB for Gemma 3 4B and 576 MB for Qwen3 4B.
   It grows with `-c`, apart from Gemma's sliding-window layers and Qwen 3.5's recurrent layers, which stay the same
   size.
-- **Drafters**: `mtp-gemma-4-e2b-q8`, `mtp-gemma-4-e4b-q8` and `mtp-gemma-4-26b-a4b-q8` (0.1 to 0.5 GB) are downloaded
-  by name, not run. With one beside it or in a model folder, the Gemma 4 model it is made for replies faster, with
-  the same text. The list leaves them out, and llmcpu names the right one when a Gemma 4 model loads without it.
+- **Drafters**: `mtp-gemma-4-e2b-q8`, `mtp-gemma-4-e4b-q8`, `mtp-gemma-4-12b-q8` and `mtp-gemma-4-26b-a4b-q8` (0.1 to
+  0.5 GB) are downloaded by name, not run. With one beside it or in a model folder, the Gemma 4 model it is made for
+  replies faster, with the same text. The list leaves them out, and llmcpu names the right one when a Gemma 4 model
+  loads without it. The E4B one also serves `gemma-4-e4b-qat-q4`, whose file name does not match: name it with
+  `--draft`.
 - **Other GGUF files** of a supported architecture work too: pass the path to `-m`. [models.md](models.md#what-loads)
   says what loads, and `llmcpu --inspect-model FILE` whether a file will.
 - **Where models are**: llmcpu looks in `./models`, `~/.lmstudio/models` and `~/models`. Downloads go to `./models`
   when that folder exists, else to `~/models`. Each catalogue URL pins a publisher revision; a download is written
   beside its file as `.part`, renamed onto the file, and checked there for its size, SHA-256 and GGUF signature; a file
-  that fails is deleted. Run the same command again to resume one that stopped. A catalogue name given to `-m` checks a downloaded copy the same way; a
-  path is used as it is.
+  that fails is deleted. Run the same command again to resume one that stopped. A catalogue name given to `-m` checks a
+  downloaded copy the same way; a path is used as it is.
 
 ## Using the app
 
@@ -275,10 +279,13 @@ surface; the other headers in `src/libllmcpu` are internal.
 ## Getting the best speed
 
 - **Writing is limited by memory bandwidth.** Each new token reads every weight it uses once, so a smaller model or
-  `--q4` is faster, and the memory's bandwidth matters more than the number of cores.
-- **Gemma 4 has drafters.** With `mtp-gemma-4-e2b-q8` (or the E4B or 26B A4B one) downloaded, llmcpu uses it unasked,
-  and replies come faster with exactly the same text ([speculative decoding](design.md#speculative-decoding));
-  [models.md](models.md#with-a-drafter) has the measured gains.
+  `--q4` is faster, and the memory's bandwidth matters more than the number of cores. `--q4` reads prompts faster too.
+- **With the memory for it, choose a mixture of experts.** Each token uses only a few of its experts, so
+  `gemma-4-26b-a4b-q4km` and `qwen3.6-35b-a3b-q4km` reply about as fast as a 4B model.
+- **Gemma 4 has drafters.** With `mtp-gemma-4-e2b-q8` (or the E4B, 12B or 26B A4B one) downloaded, llmcpu uses it
+  unasked, and replies come faster with exactly the same text
+  ([speculative decoding](design.md#speculative-decoding)); [models.md](models.md#with-a-drafter) has the measured
+  gains.
 - **Prompts are cheaper than replies.** llmcpu reads a prompt 16 tokens to a pass over the weights
   ([batches](design.md#batches)), so a long pasted document costs far less a token than the reply.
 - **Thinking is paid for at reply speed.** With `--think`, a model writes its reasoning before its answer, token by
@@ -294,8 +301,8 @@ surface; the other headers in `src/libllmcpu` are internal.
 - Text only: vision projector files (`mmproj-*`) are refused, and the picker skips them, so models take no images.
 - Thinking is off unless asked for (`--think`, or `llmcpu_session_config.thinking`), but for a model made to always
   reason, and a model's earlier reasoning stays in the context rather than being dropped between turns.
-- Of the mixtures of experts, only Gemma 4's run: Qwen's, Qwen3.8-Flash-Next among them, are refused
-  ([what does not load](models.md#what-does-not-load)).
+- Of the mixtures of experts, only Gemma 4's and Qwen3.6-35B-A3B's run: Qwen's others, Qwen3.8-Flash-Next among them,
+  are refused ([what does not load](models.md#what-does-not-load)).
 - One conversation a session, and no server mode: llmcpu is a library and a command-line app.
 
 ## Troubleshooting
@@ -315,13 +322,13 @@ surface; the other headers in `src/libllmcpu` are internal.
 ## How it works
 
 The program passes the GGUF file's bytes; the library indexes them in place and makes the model as one block, decoding
-the weights once into its own format ([weights](design.md#weights)). Its matrix-vector kernels are x86-64 machine code
-it emits for each matrix's shape, into executable memory from the host, sealed before any kernel runs
-([the JIT](design.md#the-jit)). Its parallel work runs on the program's threads through the dispatch
-([threads](design.md#threads)), the forward pass runs each layer through those kernels
-([the forward pass](design.md#the-forward-pass)), and a session holds a conversation, its K/V cache and its sampler
-([the session](design.md#the-session)). The app implements the host on libdesktop's `sys` layer, and downloads models
-through its `web` layer.
+the weights once into its own format ([weights](design.md#weights)). Its 8-bit and 4-bit matrices run through integer
+AVX2 kernels ([batches](design.md#batches)); F32 and BF16 ones through x86-64 machine code it emits for each matrix's
+shape, into executable memory from the host, sealed before any kernel runs ([the JIT](design.md#the-jit)). Its parallel
+work runs on the program's threads through the dispatch ([threads](design.md#threads)), the forward pass runs each layer
+through those kernels ([the forward pass](design.md#the-forward-pass)), and a session holds a conversation, its K/V
+cache and its sampler ([the session](design.md#the-session)). The app implements the host on libdesktop's `sys` layer,
+and downloads models through its `web` layer.
 
 ![llmcpu architecture](../llmcpu-diagram.png)
 

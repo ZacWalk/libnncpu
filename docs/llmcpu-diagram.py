@@ -298,8 +298,8 @@ def main() -> int:
 
     # ---- title ----------------------------------------------------------------
     c.text(left, 16, "llmcpu — run LLMs on the CPU", "bold", 54, INK)
-    c.text(left + 2, 94, "Runs Gemma 3, Gemma 4, Llama, Qwen and EmbeddingGemma GGUF models on the CPU through a "
-                         "hand-written x86-64 AVX2 + FMA JIT · Windows x64 and Linux x64", "regular", 23, MUTED)
+    c.text(left + 2, 94, "Runs Gemma 3, Gemma 4, Llama, Qwen and EmbeddingGemma GGUF models on the CPU with "
+                         "hand-written x86-64 AVX2 + FMA kernels · Windows x64 and Linux x64", "regular", 23, MUTED)
     legend(c, Box(side.x, 20, side.w, 112))
 
     # ---- appllmcpu ------------------------------------------------------------
@@ -376,10 +376,10 @@ def main() -> int:
                                                    ("src/libllmcpu", "mono", 15, MUTED)])
     ker = [Box(x, 878, w, 168) for x, w in grid(x0, x1, 5, 56)]
     for b, (title, lines) in zip(ker, [
-        ("nn_ops*.c", ["gemv dispatch, the split", "over the dd_dispatch;", "blocked attention; SIMD",
+        ("nn_ops*.c", ["gemv dispatch and split;", "int8 gemvs for Q8_0, Q4_S;", "blocked attention; SIMD",
                        "norms, softmax, GELU, RoPE"]),
         ("jit_kernel.c", ["kernel table: one entry", "per kernel; pointers go to", "each weight, filled once"]),
-        ("jit_ops.c", ["gemv builders for BF16,", "Q8_0 and Q4_S weights;", "the shape is baked in;",
+        ("jit_ops.c", ["gemv builders for F32 and", "BF16 weights; the shape", "is baked in;",
                        "4 FMA accumulators"]),
         ("emitter_*.c", ["x64: REX, ModR/M, SIB", "AVX2 and FMA: VEX", "Win64 ABI + SysV shuffle",
                          "vzeroupper before ret"]),
@@ -432,7 +432,7 @@ def main() -> int:
         "Decode is bound by memory bandwidth: judge a change by the GB/s that --perf reports.",
         "Prefill passes 16 tokens over each weight, so it is compute-bound: the opposite regime.",
         "One layer_forward for decode, prefill, embeddings and drafters.",
-        "Every gemv keeps 4 independent FMA accumulators.",
+        "Q8_0 and Q4_S gemvs multiply in int8; the block sums are exact.",
         "Emitted code runs vzeroupper before every ret.",
         "No computation graph: model_forward.c calls the kernels directly.",
         "MTP drafting changes the speed, never the output.",
@@ -479,17 +479,17 @@ def main() -> int:
           "next token, until the end of the turn, max_tokens, a cancel or a full context", PAPER, MUTED, 16)
 
     flow(c, 1514, "Layer", "layer_forward()", "n_tok: 1, 16 or a text", [
-        (KERNEL, "norm → Q · K · V", ["JIT gemv; shared-KV", "layers reuse K and V"]),
+        (KERNEL, "norm → Q · K · V", ["gemv; shared-KV", "layers reuse K and V"]),
         (KERNEL, "RoPE", ["after any q/k norms;", "NeoX or adjacent pairs"]),
         (KERNEL, "attention", ["GQA over a BF16 K/V or a", "sliding ring; or DeltaNet"]),
-        (KERNEL, "out + residual", ["JIT gemv; post-norm", "(Gemma)"]),
-        (KERNEL, "norm → gate · up", ["JIT gemv"]),
+        (KERNEL, "out + residual", ["gemv; post-norm", "(Gemma)"]),
+        (KERNEL, "norm → gate · up", ["gemv"]),
         (KERNEL, "GELU or SiLU", ["× up (Gemma; Llama, Qwen)"]),
-        (KERNEL, "down + residual", ["JIT gemv; + 8 routed", "experts (26B A4B)"]),
+        (KERNEL, "down + residual", ["gemv; + 8 routed", "experts (A4B, A3B)"]),
         (KERNEL, "PLE", ["per-layer embeddings", "(Gemma 4)"]),
     ], gap=30)
     y = 1624
-    for line in c.wrap("JIT gemv: machine code specialised to the matrix shape; large ones split their rows across "
+    for line in c.wrap("gemv: int8 kernels for Q8_0 and Q4_S weights, machine code emitted for the shape for BF16; large ones split their rows across "
                        "the program's threads. Decode streams every weight once per token, so memory bandwidth sets "
                        "its speed; prefill reuses each weight for 16 tokens and is compute-bound.",
                        "regular", 17, W - 60, "footnote"):

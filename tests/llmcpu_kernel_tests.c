@@ -242,28 +242,6 @@ static void test_bf16_to_f32_row(dd_test* t)
 	DD_EXPECT(t, ok);
 }
 
-static void test_block_sums_f32(dd_test* t)
-{
-	float x[128];
-	float out[4];
-	llmcpu_test_random r = llmcpu_test_random_make(0xB10C);
-	if (!llmcpu_test_cpu(t))
-	{
-		return;
-	}
-	llmcpu_test_fill(&r, (dd_slice_f32){x, 128}, -4.0f, 4.0f);
-	llmcpu_block_sums_f32((dd_view_f32){x, 128}, (dd_slice_f32){out, 4});
-	for (size_t b = 0; b < 4; ++b)
-	{
-		double ref = 0.0;
-		for (size_t k = 0; k < 32; ++k)
-		{
-			ref += (double)x[b * 32 + k];
-		}
-		DD_EXPECT(t, llmcpu_test_close(out[b], (float)ref, 1e-5f));
-	}
-}
-
 static void test_swiglu_f32(dd_test* t)
 {
 	float g[257];
@@ -651,6 +629,55 @@ static void test_gemv_bf16w_f32x(dd_test* t)
 	}
 }
 
+/* Shared out or not, each result is the row's dot product, bit for bit, and the gaps between vectors stay as they were. */
+static void test_gemv_f32_batch(dd_test* t)
+{
+	static const kernel_shape shapes[] = {{5, 24}, {257, 256}};
+	enum
+	{
+		BATCH = 3,
+		GAP = 2
+	};
+	llmcpu_test_random r = llmcpu_test_random_make(0xF32B);
+	llmcpu_test_pool pool = {4};
+	const dd_dispatch threads = llmcpu_test_threads(&pool);
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; ++i)
+	{
+		const size_t rows = shapes[i].rows, cols = shapes[i].cols;
+		const size_t xs = cols + GAP, ys = rows + GAP;
+		dd_slice_f32 W = llmcpu_test_floats(t, rows * cols);
+		dd_slice_f32 X = llmcpu_test_floats(t, BATCH * xs);
+		dd_slice_f32 Y = llmcpu_test_floats(t, BATCH * ys);
+		if (W.len != 0 && X.len != 0 && Y.len != 0)
+		{
+			bool ok = true;
+			llmcpu_test_fill(&r, W, -1.0f, 1.0f);
+			llmcpu_test_fill(&r, X, -1.0f, 1.0f);
+			for (size_t j = 0; j < Y.len; ++j)
+			{
+				Y.p[j] = 99.0f;
+			}
+			llmcpu_gemv_f32_batch(llmcpu_test_view(W), rows, cols, llmcpu_test_view(X), xs, &threads, Y, ys, BATCH);
+			for (size_t j = 0; j < Y.len; ++j)
+			{
+				const size_t row = j % ys;
+				const float want = row < rows ? llmcpu_dot_f32_simd((dd_view_f32){W.p + row * cols, cols},
+				                                                    (dd_view_f32){X.p + j / ys * xs, cols})
+				                              : 99.0f;
+				ok = ok && memcmp(&want, &Y.p[j], sizeof want) == 0;
+			}
+			DD_EXPECT(t, ok);
+		}
+		llmcpu_test_floats_free(t, W);
+		llmcpu_test_floats_free(t, X);
+		llmcpu_test_floats_free(t, Y);
+	}
+}
+
 static void test_gemv_bf16w_argmax_f32x(dd_test* t)
 {
 	/* The fast path (rows % 4 == 0, cols % 8 == 0) and the fallback. */
@@ -752,67 +779,6 @@ static void test_q8_0_quantize_roundtrip(dd_test* t)
 	DD_EXPECT(t, ok);
 }
 
-static void test_gemv_q8_0_f32x(dd_test* t)
-{
-	/* Small shapes on one thread, and larger ones shared out. */
-	static const kernel_shape shapes[] = {{1, 32}, {8, 64}, {64, 128}, {256, 256}, {512, 512}, {2048, 2048}};
-	llmcpu_test_random r = llmcpu_test_random_make(0xC8E2);
-	llmcpu_test_pool pool = {4};
-	const dd_dispatch threads = llmcpu_test_threads(&pool);
-	if (!llmcpu_test_cpu(t))
-	{
-		return;
-	}
-	for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; ++i)
-	{
-		const kernel_shape s = shapes[i];
-		const size_t n = (size_t)s.rows * s.cols;
-		const size_t nblocks = n / 32;
-		dd_slice_u8 wb = llmcpu_test_bytes(t, n * sizeof(uint16_t));
-		dd_slice_u8 qs = llmcpu_test_bytes(t, n);
-		dd_slice_u8 sc = llmcpu_test_bytes(t, nblocks * sizeof(uint16_t));
-		dd_slice_f32 wf = llmcpu_test_floats(t, n);
-		dd_slice_f32 x = llmcpu_test_floats(t, s.cols);
-		dd_slice_f32 y = llmcpu_test_floats(t, s.rows);
-		dd_slice_u8 packed = {NULL, 0};
-		llmcpu_test_kernels k;
-		llmcpu_tensor w;
-		uint16_t* bits = (uint16_t*)(void*)wb.p;
-		int8_t* q = (int8_t*)(void*)qs.p;
-		uint16_t* scales = (uint16_t*)(void*)sc.p;
-		if (wb.len != 0 && qs.len != 0 && sc.len != 0 && wf.len == n && x.len != 0 && y.len != 0)
-		{
-			for (size_t j = 0; j < n; ++j)
-			{
-				bits[j] = llmcpu_f32_to_bf16(llmcpu_test_uniform(&r, -1.0f, 1.0f));
-			}
-			llmcpu_quantize_bf16_to_q8_0((llmcpu_view_bf16){bits, n}, (llmcpu_slice_i8){q, n},
-			                             (llmcpu_slice_bf16){scales, nblocks}, s.rows, s.cols);
-			/* The reference reads the same quantized weights: only the order of the sums differs. */
-			for (size_t j = 0; j < n; ++j)
-			{
-				wf.p[j] = llmcpu_bf16_to_f32(scales[j / 32]) * (float)q[j];
-			}
-			llmcpu_test_fill(&r, x, -1.0f, 1.0f);
-			packed = llmcpu_test_pack_q8(t, dd_slice_u8_view(qs), (dd_view_u16){scales, nblocks});
-			w = llmcpu_test_matrix(LLMCPU_TYPE_Q8_0, s.rows, s.cols, packed.p);
-			if (packed.len != 0 && llmcpu_test_kernels_build(t, &k, &w, NULL))
-			{
-				llmcpu_gemv_q8_0_f32x(&w, llmcpu_test_view(x), &threads, y);
-				(void)gemv_matches(t, llmcpu_test_view(wf), llmcpu_test_view(x), llmcpu_test_view(y), s, 1e-3f);
-				llmcpu_test_kernels_close(&k);
-			}
-		}
-		llmcpu_test_bytes_free(t, packed);
-		llmcpu_test_bytes_free(t, wb);
-		llmcpu_test_bytes_free(t, qs);
-		llmcpu_test_bytes_free(t, sc);
-		llmcpu_test_floats_free(t, wf);
-		llmcpu_test_floats_free(t, x);
-		llmcpu_test_floats_free(t, y);
-	}
-}
-
 static void test_q4_s_quantize_roundtrip(dd_test* t)
 {
 	float src[64];
@@ -895,93 +861,6 @@ static void test_q4_s_quantize_roundtrip(dd_test* t)
 	}
 }
 
-/* Quantizes w (rows x cols, row-major) to Q4_S row by row, into qs, scales and biases. */
-static void quantize_q4_rows(dd_view_f32 w, uint32_t rows, uint32_t cols, uint8_t* qs, uint16_t* scales,
-                             uint16_t* biases)
-{
-	const size_t nblocks = cols / 32;
-	for (uint32_t r = 0; r < rows; ++r)
-	{
-		llmcpu_quantize_f32_to_q4_s((dd_view_f32){w.p + (size_t)r * cols, cols},
-		                            (dd_slice_u8){qs + (size_t)r * (cols / 2), cols / 2},
-		                            (llmcpu_slice_bf16){scales + (size_t)r * nblocks, nblocks},
-		                            (llmcpu_slice_bf16){biases + (size_t)r * nblocks, nblocks});
-	}
-}
-
-static void test_gemv_q4_s_f32x(dd_test* t)
-{
-	static const kernel_shape shapes[] = {{1, 32}, {8, 64}, {64, 128}, {256, 256}, {512, 512}, {1024, 2048}};
-	llmcpu_test_random r = llmcpu_test_random_make(0x40E5);
-	llmcpu_test_pool pool = {4};
-	const dd_dispatch threads = llmcpu_test_threads(&pool);
-	if (!llmcpu_test_cpu(t))
-	{
-		return;
-	}
-	for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; ++i)
-	{
-		const kernel_shape s = shapes[i];
-		const size_t n = (size_t)s.rows * s.cols;
-		const size_t nblocks = s.cols / 32;
-		dd_slice_f32 w = llmcpu_test_floats(t, n);
-		dd_slice_u8 qs = llmcpu_test_bytes(t, n / 2);
-		dd_slice_u8 sc = llmcpu_test_bytes(t, (size_t)s.rows * nblocks * sizeof(uint16_t));
-		dd_slice_u8 bi = llmcpu_test_bytes(t, (size_t)s.rows * nblocks * sizeof(uint16_t));
-		dd_slice_f32 wf = llmcpu_test_floats(t, n);
-		dd_slice_f32 x = llmcpu_test_floats(t, s.cols);
-		dd_slice_f32 xsum = llmcpu_test_floats(t, nblocks);
-		dd_slice_f32 y = llmcpu_test_floats(t, s.rows);
-		dd_slice_u8 packed = {NULL, 0};
-		llmcpu_test_kernels k;
-		llmcpu_tensor tensor;
-		uint16_t* scales = (uint16_t*)(void*)sc.p;
-		uint16_t* biases = (uint16_t*)(void*)bi.p;
-		if (w.len == n && qs.len != 0 && sc.len != 0 && bi.len != 0 && wf.len == n && x.len != 0 && xsum.len != 0 &&
-		    y.len != 0)
-		{
-			llmcpu_test_fill(&r, w, -1.0f, 1.0f);
-			quantize_q4_rows(llmcpu_test_view(w), s.rows, s.cols, qs.p, scales, biases);
-			/* The reference reads the same quantized weights. */
-			for (uint32_t row = 0; row < s.rows; ++row)
-			{
-				for (size_t b = 0; b < nblocks; ++b)
-				{
-					const float scale = llmcpu_bf16_to_f32(scales[row * nblocks + b]);
-					const float bias = llmcpu_bf16_to_f32(biases[row * nblocks + b]);
-					const uint8_t* blk = qs.p + (size_t)row * (s.cols / 2) + b * 16;
-					float* out = wf.p + (size_t)row * s.cols + b * 32;
-					for (size_t j = 0; j < 16; ++j)
-					{
-						out[j] = scale * (float)(blk[j] & 0x0F) + bias;
-						out[j + 16] = scale * (float)(blk[j] >> 4) + bias;
-					}
-				}
-			}
-			llmcpu_test_fill(&r, x, -1.0f, 1.0f);
-			llmcpu_block_sums_f32(llmcpu_test_view(x), xsum);
-			packed = llmcpu_test_pack_q4(t, dd_slice_u8_view(qs), (dd_view_u16){scales, (size_t)s.rows * nblocks},
-			                             (dd_view_u16){biases, (size_t)s.rows * nblocks});
-			tensor = llmcpu_test_matrix(LLMCPU_TYPE_Q4_S, s.rows, s.cols, packed.p);
-			if (packed.len != 0 && llmcpu_test_kernels_build(t, &k, &tensor, NULL))
-			{
-				llmcpu_gemv_q4_s_f32x(&tensor, llmcpu_test_view(x), llmcpu_test_view(xsum), &threads, y);
-				(void)gemv_matches(t, llmcpu_test_view(wf), llmcpu_test_view(x), llmcpu_test_view(y), s, 1e-3f);
-				llmcpu_test_kernels_close(&k);
-			}
-		}
-		llmcpu_test_bytes_free(t, packed);
-		llmcpu_test_floats_free(t, w);
-		llmcpu_test_bytes_free(t, qs);
-		llmcpu_test_bytes_free(t, sc);
-		llmcpu_test_bytes_free(t, bi);
-		llmcpu_test_floats_free(t, wf);
-		llmcpu_test_floats_free(t, x);
-		llmcpu_test_floats_free(t, xsum);
-		llmcpu_test_floats_free(t, y);
-	}
-}
-
 static void count_run(void* ctx, size_t index, uint32_t worker)
 {
 	uint32_t* runs = (uint32_t*)ctx;
@@ -989,27 +868,15 @@ static void count_run(void* ctx, size_t index, uint32_t worker)
 	runs[index] += 1;
 }
 
-/* The batched gemvs (three tokens a kernel call, the rest one at a time) give every token the bits the single-vector
- * gemv gives it, on the system's threads and on a scrambled dispatch alike. */
-static void test_gemv_batch_matches_rows(dd_test* t)
+/* Each dispatch runs every task exactly once. */
+static void test_dispatch_runs_once(dd_test* t)
 {
-	static const uint32_t batches[] = {2, 3, 7};
-	static const kernel_shape shapes[] = {{64, 256}, {512, 2048}};
-	llmcpu_test_random r = llmcpu_test_random_make(0xBA7C);
+	static const size_t counts[] = {2, 7, 64};
 	llmcpu_test_pool pool = {4};
 	llmcpu_test_scramble scramble = {3, 0};
-	dd_dispatch dispatches[2];
-	if (!llmcpu_test_cpu(t))
-	{
-		return;
-	}
-	dispatches[0] = llmcpu_test_threads(&pool);
-	dispatches[1] = llmcpu_test_scrambled(&scramble);
-
-	/* Each dispatch runs every task exactly once. */
+	const dd_dispatch dispatches[2] = {llmcpu_test_threads(&pool), llmcpu_test_scrambled(&scramble)};
 	for (size_t d = 0; d < 2; ++d)
 	{
-		static const size_t counts[] = {2, 7, 64};
 		for (size_t c = 0; c < 3; ++c)
 		{
 			uint32_t runs[64];
@@ -1023,102 +890,219 @@ static void test_gemv_batch_matches_rows(dd_test* t)
 			DD_EXPECT(t, once);
 		}
 	}
+	DD_EXPECT(t, scramble.runs > 0);
+}
 
-	for (size_t bi = 0; bi < 3; ++bi)
+/* The gemv of a quantized matrix as nn_ops_avx2.c defines it, in plain C, for one vector; with the most that rounding x
+ * to int8 may move each result, and the result in doubles. */
+static void ref_gemv_quant(const llmcpu_tensor* w, const float* x, float* y, double* exact, double* slack)
+{
+	const size_t rows = (size_t)w->ne[1];
+	const size_t cols = (size_t)w->ne[0];
+	const size_t nblocks = cols / 32;
+	const bool q4 = w->type == LLMCPU_TYPE_Q4_S;
+	const uint8_t* qs = w->data;
+	const uint16_t* scales = (const uint16_t*)(const void*)(qs + (q4 ? rows * cols / 2 : rows * cols));
+	const uint16_t* biases = scales + rows * nblocks;
+	for (size_t r = 0; r < rows; ++r)
 	{
-		for (size_t si = 0; si < 2; ++si)
+		y[r] = 0.0f;
+		exact[r] = 0.0;
+		slack[r] = 0.0;
+		for (size_t b = 0; b < nblocks; ++b)
 		{
-			const uint32_t n_batch = batches[bi];
-			const kernel_shape s = shapes[si];
-			const size_t n = (size_t)s.rows * s.cols;
-			const size_t nblocks = s.cols / 32;
-			dd_slice_f32 w = llmcpu_test_floats(t, n);
-			dd_slice_f32 xs = llmcpu_test_floats(t, (size_t)n_batch * s.cols);
-			dd_slice_f32 sums = llmcpu_test_floats(t, (size_t)n_batch * nblocks);
-			dd_slice_u8 wb = llmcpu_test_bytes(t, n * sizeof(uint16_t));
-			dd_slice_u8 q8 = llmcpu_test_bytes(t, n);
-			dd_slice_u8 q4 = llmcpu_test_bytes(t, n / 2);
-			dd_slice_u8 s8 = llmcpu_test_bytes(t, (size_t)s.rows * nblocks * sizeof(uint16_t));
-			dd_slice_u8 s4 = llmcpu_test_bytes(t, (size_t)s.rows * nblocks * sizeof(uint16_t));
-			dd_slice_u8 b4 = llmcpu_test_bytes(t, (size_t)s.rows * nblocks * sizeof(uint16_t));
-			dd_slice_f32 ys = llmcpu_test_floats(t, (size_t)n_batch * s.rows);
-			dd_slice_f32 y = llmcpu_test_floats(t, s.rows);
-			dd_slice_u8 packed8 = {NULL, 0};
-			dd_slice_u8 packed4 = {NULL, 0};
-			llmcpu_test_kernels k;
-			uint16_t* bits = (uint16_t*)(void*)wb.p;
-			uint16_t* scales8 = (uint16_t*)(void*)s8.p;
-			uint16_t* scales4 = (uint16_t*)(void*)s4.p;
-			uint16_t* biases4 = (uint16_t*)(void*)b4.p;
-			if (w.len == n && xs.len != 0 && sums.len != 0 && wb.len != 0 && q8.len != 0 && q4.len != 0 &&
-			    s8.len != 0 && s4.len != 0 && b4.len != 0 && ys.len != 0 && y.len != 0)
+			const float scale = llmcpu_bf16_to_f32(scales[r * nblocks + b]);
+			const float bias = q4 ? llmcpu_bf16_to_f32(biases[r * nblocks + b]) : 0.0f;
+			const float* v = x + b * 32;
+			float max = 0.0f;
+			int32_t dot = 0;
+			int32_t sum = 0;
+			for (size_t k = 0; k < 32; ++k)
 			{
-				llmcpu_tensor w8;
-				llmcpu_tensor w4;
-				llmcpu_test_fill(&r, w, -1.0f, 1.0f);
-				llmcpu_test_fill(&r, xs, -1.0f, 1.0f);
-				for (uint32_t tok = 0; tok < n_batch; ++tok)
-				{
-					llmcpu_block_sums_f32((dd_view_f32){xs.p + (size_t)tok * s.cols, s.cols},
-					                      (dd_slice_f32){sums.p + (size_t)tok * nblocks, nblocks});
-				}
-				for (size_t j = 0; j < n; ++j)
-				{
-					bits[j] = llmcpu_f32_to_bf16(w.p[j]);
-				}
-				llmcpu_quantize_bf16_to_q8_0((llmcpu_view_bf16){bits, n}, (llmcpu_slice_i8){(int8_t*)(void*)q8.p, n},
-				                             (llmcpu_slice_bf16){scales8, (size_t)s.rows * nblocks}, s.rows, s.cols);
-				quantize_q4_rows(llmcpu_test_view(w), s.rows, s.cols, q4.p, scales4, biases4);
-				packed8 = llmcpu_test_pack_q8(t, dd_slice_u8_view(q8),
-				                              (dd_view_u16){scales8, (size_t)s.rows * nblocks});
-				packed4 = llmcpu_test_pack_q4(t, dd_slice_u8_view(q4), (dd_view_u16){scales4, (size_t)s.rows * nblocks},
-				                              (dd_view_u16){biases4, (size_t)s.rows * nblocks});
-				w8 = llmcpu_test_matrix(LLMCPU_TYPE_Q8_0, s.rows, s.cols, packed8.p);
-				w4 = llmcpu_test_matrix(LLMCPU_TYPE_Q4_S, s.rows, s.cols, packed4.p);
-				if (packed8.len != 0 && packed4.len != 0 && llmcpu_test_kernels_build(t, &k, &w8, &w4))
-				{
-					for (size_t d = 0; d < 2; ++d)
-					{
-						bool same8 = true;
-						bool same4 = true;
-						llmcpu_gemv_q8_0_f32x_batch(&w8, llmcpu_test_view(xs), s.cols, &dispatches[d], ys, s.rows,
-						                            n_batch);
-						for (uint32_t tok = 0; tok < n_batch; ++tok)
-						{
-							llmcpu_gemv_q8_0_f32x(&w8, (dd_view_f32){xs.p + (size_t)tok * s.cols, s.cols},
-							                      &dispatches[d], y);
-							same8 = same8 && same_bits(y.p, ys.p + (size_t)tok * s.rows, s.rows);
-						}
-						llmcpu_gemv_q4_s_f32x_batch(&w4, llmcpu_test_view(xs), s.cols, llmcpu_test_view(sums), nblocks,
-						                            &dispatches[d], ys, s.rows, n_batch);
-						for (uint32_t tok = 0; tok < n_batch; ++tok)
-						{
-							llmcpu_gemv_q4_s_f32x(&w4, (dd_view_f32){xs.p + (size_t)tok * s.cols, s.cols},
-							                      (dd_view_f32){sums.p + (size_t)tok * nblocks, nblocks},
-							                      &dispatches[d], y);
-							same4 = same4 && same_bits(y.p, ys.p + (size_t)tok * s.rows, s.rows);
-						}
-						DD_EXPECT(t, same8 && same4);
-					}
-					llmcpu_test_kernels_close(&k);
-				}
+				max = fmaxf(max, fabsf(v[k]));
 			}
-			llmcpu_test_bytes_free(t, packed8);
-			llmcpu_test_bytes_free(t, packed4);
-			llmcpu_test_floats_free(t, w);
-			llmcpu_test_floats_free(t, xs);
-			llmcpu_test_floats_free(t, sums);
-			llmcpu_test_bytes_free(t, wb);
-			llmcpu_test_bytes_free(t, q8);
-			llmcpu_test_bytes_free(t, q4);
-			llmcpu_test_bytes_free(t, s8);
-			llmcpu_test_bytes_free(t, s4);
-			llmcpu_test_bytes_free(t, b4);
-			llmcpu_test_floats_free(t, ys);
-			llmcpu_test_floats_free(t, y);
+			const float x_scale = max / 127.0f;
+			const float inverse = max > 1e-30f ? 127.0f / max : 0.0f;
+			for (size_t k = 0; k < 32; ++k)
+			{
+				const size_t at = r * cols + b * 32 + k;
+				const uint8_t pair = q4 ? qs[r * cols / 2 + b * 16 + k % 16] : 0;
+				const int32_t level = !q4 ? (int32_t)((const int8_t*)qs)[at] : k < 16 ? pair & 15 : pair >> 4;
+				const int32_t code = (int32_t)lrintf(v[k] * inverse);
+				const double weight = (double)scale * level + (double)bias;
+				dot += level * code;
+				sum += code;
+				exact[r] += weight * (double)v[k];
+				slack[r] += fabs(weight) * (0.5 * (double)x_scale + (inverse > 0.0f ? 1e-5 : 1.0) * fabs((double)v[k]));
+			}
+			y[r] = fmaf((float)dot, scale * x_scale, y[r]);
+			if (q4)
+			{
+				y[r] = fmaf(bias, (float)sum * x_scale, y[r]);
+			}
 		}
 	}
+}
+
+/* A matrix of random levels, scales and biases: its first row is all at the largest level, its second at the lowest. */
+static llmcpu_tensor random_quant_matrix(llmcpu_test_random* r, llmcpu_type type, kernel_shape s, dd_slice_u8 packed)
+{
+	const size_t n = (size_t)s.rows * s.cols;
+	const bool q4 = type == LLMCPU_TYPE_Q4_S;
+	const size_t row_bytes = q4 ? s.cols / 2 : s.cols;
+	const size_t bytes = (size_t)s.rows * row_bytes;
+	uint16_t* scales = (uint16_t*)(void*)(packed.p + bytes);
+	for (size_t i = 0; i < bytes; ++i)
+	{
+		const int32_t level = q4 ? (int32_t)llmcpu_test_uniform(r, 0.0f, 255.99f)
+		                         : (int32_t)llmcpu_test_uniform(r, -127.0f, 127.0f);
+		packed.p[i] = (uint8_t)level;
+		if (i / row_bytes < 2 && s.rows > 1)
+		{
+			packed.p[i] = i < row_bytes ? (q4 ? 0xFF : 0x7F) : (q4 ? 0x00 : 0x81);
+		}
+	}
+	for (size_t i = 0; i < (q4 ? 2 : 1) * n / 32; ++i)
+	{
+		scales[i] = llmcpu_f32_to_bf16(i < n / 32 ? llmcpu_test_uniform(r, 0.001f, 0.1f)
+		                                          : llmcpu_test_uniform(r, -1.0f, 1.0f));
+	}
+	return llmcpu_test_matrix(type, s.rows, s.cols, packed.p);
+}
+
+/* Every batch size, row count and dispatch gives each vector the reference's bits, and writes only its own rows; and
+ * the reference is the float product within what rounding x to int8 allows. */
+static void check_gemv_quant(dd_test* t, llmcpu_type type)
+{
+	/* Short groups of rows, runs of blocks that are not whole eights, and rows longer than a packed tile. */
+	static const kernel_shape shapes[] = {{1, 32}, {7, 288}, {64, 256}, {9, 2336}, {301, 2080}};
+	static const uint32_t batches[] = {1, 2, 3, 4, 5, 7, 16, 21};
+	enum
+	{
+		MAX_BATCH = 21,
+		GAP = 3
+	};
+	llmcpu_test_random r = llmcpu_test_random_make(0x18A8 + (uint32_t)type);
+	llmcpu_test_pool pool = {4};
+	llmcpu_test_scramble scramble = {3, 0};
+	const dd_dispatch dispatches[2] = {llmcpu_test_threads(&pool), llmcpu_test_scrambled(&scramble)};
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	for (size_t si = 0; si < sizeof shapes / sizeof shapes[0]; ++si)
+	{
+		const kernel_shape s = shapes[si];
+		const size_t n = (size_t)s.rows * s.cols;
+		const size_t xs = s.cols + GAP;
+		const size_t ys = s.rows + GAP;
+		dd_slice_u8 packed = llmcpu_test_bytes(t, n + n / 8);
+		dd_slice_f32 X = llmcpu_test_floats(t, MAX_BATCH * xs);
+		dd_slice_f32 Y = llmcpu_test_floats(t, MAX_BATCH * ys);
+		dd_slice_f32 ref = llmcpu_test_floats(t, MAX_BATCH * ys);
+		dd_slice_f32 scratch = llmcpu_test_floats(t, MAX_BATCH * llmcpu_quant_floats(s.cols));
+		dd_slice_u8 doubles = llmcpu_test_bytes(t, 2 * s.rows * sizeof(double));
+		if (packed.len != 0 && X.len != 0 && Y.len != 0 && ref.len != 0 && scratch.len != 0 && doubles.len != 0)
+		{
+			double* exact = (double*)(void*)doubles.p;
+			double* slack = exact + s.rows;
+			const llmcpu_tensor w = random_quant_matrix(&r, type, s, packed);
+			bool close = true;
+			llmcpu_test_fill(&r, X, -1.0f, 1.0f);
+			/* All at the largest magnitude, all zero, and too small to scale. */
+			for (size_t k = 0; k < 32; ++k)
+			{
+				X.p[k] = -3.0f;
+				X.p[1 * xs + k] = 0.0f;
+				X.p[2 * xs + k] = k % 2 == 0 ? 1e-39f : 1e-31f;
+				X.p[3 * xs + k] = 3.0f;
+			}
+			for (size_t i = 0; i < MAX_BATCH; ++i)
+			{
+				ref_gemv_quant(&w, X.p + i * xs, ref.p + i * ys, exact, slack);
+				for (size_t row = 0; row < s.rows; ++row)
+				{
+					close = close && fabs((double)ref.p[i * ys + row] - exact[row]) <= slack[row];
+				}
+				for (size_t g = 0; g < GAP; ++g)
+				{
+					ref.p[i * ys + s.rows + g] = 7.0f;
+				}
+			}
+			DD_EXPECT(t, close);
+			for (size_t bi = 0; bi < sizeof batches / sizeof batches[0]; ++bi)
+			{
+				for (size_t d = 0; d < 2; ++d)
+				{
+					for (size_t i = 0; i < Y.len; ++i)
+					{
+						Y.p[i] = 7.0f;
+					}
+					llmcpu_gemv_quant_batch(&w, llmcpu_test_view(X), xs, scratch, &dispatches[d], Y, ys, batches[bi]);
+					DD_EXPECT(t, same_bits(Y.p, ref.p, batches[bi] * ys));
+				}
+			}
+		}
+		llmcpu_test_bytes_free(t, packed);
+		llmcpu_test_floats_free(t, X);
+		llmcpu_test_floats_free(t, Y);
+		llmcpu_test_floats_free(t, ref);
+		llmcpu_test_floats_free(t, scratch);
+		llmcpu_test_bytes_free(t, doubles);
+	}
 	DD_EXPECT(t, scramble.runs > 0);
+}
+
+static void test_gemv_q8_0(dd_test* t)
+{
+	check_gemv_quant(t, LLMCPU_TYPE_Q8_0);
+}
+
+static void test_gemv_q4_s(dd_test* t)
+{
+	check_gemv_quant(t, LLMCPU_TYPE_Q4_S);
+}
+
+/* A NaN or an infinity in a vector reaches all its results, and no other vector's: int8 must not hide it. */
+static void test_gemv_quant_non_finite(dd_test* t)
+{
+	enum
+	{
+		ROWS = 9,
+		COLS = 320,
+		BATCH = 5
+	};
+	static const llmcpu_type types[] = {LLMCPU_TYPE_Q8_0, LLMCPU_TYPE_Q4_S};
+	_Alignas(4) uint8_t storage[ROWS * COLS + ROWS * COLS / 8];
+	float x[BATCH * COLS];
+	float y[BATCH * ROWS];
+	float scratch[BATCH * (COLS / 4 + COLS / 16)];
+	llmcpu_test_random r = llmcpu_test_random_make(0x1F1F);
+	if (!llmcpu_test_cpu(t))
+	{
+		return;
+	}
+	llmcpu_test_fill(&r, (dd_slice_f32){x, BATCH * COLS}, -1.0f, 1.0f);
+	x[0 * COLS + 5] = NAN;
+	x[2 * COLS + 319] = -INFINITY;
+	x[4 * COLS + 40] = -NAN;
+	for (size_t i = 0; i < 2; ++i)
+	{
+		const llmcpu_tensor w = random_quant_matrix(&r, types[i], (kernel_shape){ROWS, COLS},
+		                                            dd_slice_u8_make(storage, sizeof storage));
+		for (uint32_t batch = 1; batch <= BATCH; batch += BATCH - 1)
+		{
+			bool ok = true;
+			llmcpu_gemv_quant_batch(&w, (dd_view_f32){x, BATCH * COLS}, COLS,
+			                        (dd_slice_f32){scratch, sizeof scratch / sizeof scratch[0]}, NULL,
+			                        (dd_slice_f32){y, BATCH * ROWS}, ROWS, batch);
+			for (size_t j = 0; j < (size_t)batch * ROWS; ++j)
+			{
+				ok = ok && (isfinite(y[j]) != 0) == (j / ROWS % 2 == 1);
+			}
+			DD_EXPECT(t, ok);
+		}
+	}
 }
 
 /* ---- the load-time dequantizers ----------------------------------------------------------------------------------- */
@@ -1448,7 +1432,12 @@ static void test_embed_row_q4_s(dd_test* t)
 	bool ok = true;
 	llmcpu_test_random r = llmcpu_test_random_make(0x0400);
 	llmcpu_test_fill(&r, (dd_slice_f32){src, VOCAB * EMBD}, -2.0f, 2.0f);
-	quantize_q4_rows((dd_view_f32){src, VOCAB * EMBD}, VOCAB, EMBD, qs, scales, biases);
+	for (size_t v = 0; v < VOCAB; ++v)
+	{
+		llmcpu_quantize_f32_to_q4_s((dd_view_f32){src + v * EMBD, EMBD}, (dd_slice_u8){qs + v * (EMBD / 2), EMBD / 2},
+		                            (llmcpu_slice_bf16){scales + v * NBLOCKS, NBLOCKS},
+		                            (llmcpu_slice_bf16){biases + v * NBLOCKS, NBLOCKS});
+	}
 	packed = llmcpu_test_pack_q4(t, dd_view_u8_make(qs, sizeof qs), (dd_view_u16){scales, VOCAB * NBLOCKS},
 	                             (dd_view_u16){biases, VOCAB * NBLOCKS});
 	if (packed.len == 0)
@@ -1692,11 +1681,12 @@ static const dd_test_case llmcpu_kernel_cases[] = {
 	{"gemv_bf16w_f32x", test_gemv_bf16w_f32x},
 	{"gemv_bf16w_argmax_f32x", test_gemv_bf16w_argmax_f32x},
 	{"q8_0_quantize_roundtrip", test_q8_0_quantize_roundtrip},
-	{"gemv_q8_0_f32x", test_gemv_q8_0_f32x},
+	{"gemv_q8_0", test_gemv_q8_0},
 	{"q4_s_quantize_roundtrip", test_q4_s_quantize_roundtrip},
-	{"block_sums_f32", test_block_sums_f32},
-	{"gemv_q4_s_f32x", test_gemv_q4_s_f32x},
-	{"gemv_batch_matches_rows", test_gemv_batch_matches_rows},
+	{"gemv_q4_s", test_gemv_q4_s},
+	{"gemv_quant_non_finite", test_gemv_quant_non_finite},
+	{"gemv_f32_batch", test_gemv_f32_batch},
+	{"dispatch_runs_once", test_dispatch_runs_once},
 	{"dequantize_q8_0", test_dequantize_q8_0},
 	{"dequantize_legacy", test_dequantize_legacy},
 	{"dequantize_q4_k", test_dequantize_q4_k},
