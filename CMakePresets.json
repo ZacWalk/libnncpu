@@ -59,7 +59,8 @@
       "inherits": "windows",
       "binaryDir": "${sourceDir}/build/x64-windows/release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded"
       }
     },
     {
