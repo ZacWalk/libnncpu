@@ -1,14 +1,14 @@
-# nnc — design
+# llmcpu — design
 
-This is the single source of truth for how nnc is put together. `README.md`
+This is the single source of truth for how llmcpu is put together. `README.md`
 is the front page (what it is, how to build, how to run) and `AGENTS.md`
 holds the house rules for making changes; both defer here for design detail.
 
 ---
 
-## 1. What nnc is
+## 1. What llmcpu is
 
-nnc JIT-compiles the hot operations of a transformer into machine-code blobs
+llmcpu JIT-compiles the hot operations of a transformer into machine-code blobs
 specialized to the host CPU and the model's exact shapes, then runs Gemma,
 Llama and Qwen GGUF inference end-to-end on its own minimal tensor runtime:
 chat and completion (Gemma 3 and 4, including the 26B A4B mixture of
@@ -26,28 +26,28 @@ Deliberate constraints, because this is a learning project:
 - **AVX2 + FMA only.** No AVX-512, in codegen or intrinsics. Detected at
   startup; the process refuses to run on older CPUs. The check, and every
   public function that needs no model, live in `baseline.cpp`, which is built
-  without AVX flags, so on an older CPU `nnc_model_load()` fails with
-  `NNC_ERR_UNSUPPORTED_CPU` instead of faulting. libnnc is built without
-  `/GL`, both so an installed `nnc.lib` links with other MSVC versions and so
+  without AVX flags, so on an older CPU `llmcpu_model_load()` fails with
+  `LLMCPU_ERR_UNSUPPORTED_CPU` instead of faulting. libllmcpu is built without
+  `/GL`, both so an installed `llmcpu.lib` links with other MSVC versions and so
   link-time inlining cannot carry AVX2 code into that gate.
 - **Two source components, one app binary.** The reusable library is in
-  `src/libnnc`; the CLI app and its tests are in `src/appnnc`. The app binaries
-  are `nnc(.exe)` release and `nnc-d(.exe)` debug.
+  `src/libllmcpu`; the CLI app and its tests are in `src/appllmcpu`. The app binaries
+  are `llmcpu(.exe)` release and `llmcpu-d(.exe)` debug.
 - **Windows x64 and Linux x64 from one tree.** All OS calls sit behind
   `sys.h`, implemented twice (`sys_win.cpp`, `sys_linux.cpp`).
 
 The OS layer also owns app services that require native APIs: console code
 pages and input, UTF-8 arguments, interrupt handling, model downloads and
-atomic file replacement. `appnnc/platform.cpp` adapts the app's
+atomic file replacement. `appllmcpu/platform.cpp` adapts the app's
 interrupt-scope and progress callbacks to `sys.h`; it calls no native API
 itself.
 
 ## 2. Layer cake
 
 ```
-appnnc: main / CLI / chat + translate / embeddings / model picker / downloader / platform UI / tests
+appllmcpu: main / CLI / chat + translate / embeddings / model picker / downloader / platform UI / tests
    |
-libnnc: public C API (nnc.h)
+libllmcpu: public C API (llmcpu.h)
    |
 model.cpp + tokenizer.cpp + session.cpp    model, tokenization, conversation
    |
@@ -64,12 +64,12 @@ jit_buffer.cpp + sys_win.cpp / sys_linux.cpp   executable memory + OS services
 and the profiler; errors and logging are in `baseline.cpp`. `gguf.cpp` parses
 GGUF v2/v3 directly from its mapping.
 
-`libnnc` exposes one plain-C header, `nnc.h`; other headers under `src/libnnc`
+`libllmcpu` exposes one plain-C header, `llmcpu.h`; other headers under `src/libllmcpu`
 are implementation details. It can be consumed with `add_subdirectory` or
-installed for `find_package(nnc CONFIG)`. Models are immutable after load and
+installed for `find_package(llmcpu CONFIG)`. Models are immutable after load and
 can be shared across sessions; each session owns its conversation and KV
 cache, and is single-threaded except for cancellation. Sessions share one
-process-wide worker pool. `nnc_embed()` needs no session: it reads the model
+process-wide worker pool. `llmcpu_embed()` needs no session: it reads the model
 and allocates its own working memory, so any number of threads may embed at
 once. The plain-C examples show the API end to end: `examples/minimal.c` (one
 chat message), `examples/embed.c` (semantic search) and
@@ -98,16 +98,16 @@ not add a graph or op-dispatch layer without a concrete need.
 
 | enum | from the file | in memory | used for |
 | --- | --- | --- | --- |
-| `NNC_TYPE_F32` | F32, else decoded | mmap in place, else loader-owned buffer | every 1-D tensor (norms, biases, RoPE factors), and small matrices whose precision steers the model: the MoE router, Gated DeltaNet's decay and write-strength rows and its convolution taps |
-| `NNC_TYPE_BF16` | BF16, else decoded | mmap in place, else loader-owned buffer | weights when `--bf16`; matrices whose rows are not whole 32-element blocks |
-| `NNC_TYPE_Q8_0` | — | loader-owned buffer | weights by default |
-| `NNC_TYPE_Q4_S` | — | loader-owned buffer | weights when `--q4` |
+| `LLMCPU_TYPE_F32` | F32, else decoded | mmap in place, else loader-owned buffer | every 1-D tensor (norms, biases, RoPE factors), and small matrices whose precision steers the model: the MoE router, Gated DeltaNet's decay and write-strength rows and its convolution taps |
+| `LLMCPU_TYPE_BF16` | BF16, else decoded | mmap in place, else loader-owned buffer | weights when `--bf16`; matrices whose rows are not whole 32-element blocks |
+| `LLMCPU_TYPE_Q8_0` | — | loader-owned buffer | weights by default |
+| `LLMCPU_TYPE_Q4_S` | — | loader-owned buffer | weights when `--q4` |
 
-F16 tensors are always decoded: `NNC_TYPE_F16` is in the dtype table, but the
+F16 tensors are always decoded: `LLMCPU_TYPE_F16` is in the dtype table, but the
 loader never produces it.
 
 Activations and the residual stream are always F32. The KV cache is BF16 by
-default (`nnc_session_params.kv_type`, `--kv-f32` for F32): keys and values
+default (`llmcpu_session_params.kv_type`, `--kv-f32` for F32): keys and values
 are rounded once as they are appended and widened with the same
 `vpmovzxwd` + `vpslld 16` pair as BF16 weights when attention reads them.
 That halves the cache and attention's read traffic. Against llama.cpp's
@@ -138,10 +138,10 @@ scale error is random across blocks and averages out over a dot product
 — a Q8_0 model with BF16 scales continues a prompt token for token as one
 with F32 scales does.
 
-### Q8_0 split layout (nnc-specific)
+### Q8_0 split layout (llmcpu-specific)
 
 Standard ggml Q8_0 interleaves a fp16 scale with each 32-byte quant block.
-nnc instead keeps one allocation per tensor holding
+llmcpu instead keeps one allocation per tensor holding
 
 ```
 int8  qs[rows * cols]                 <- tensor->data points here
@@ -188,7 +188,7 @@ sum_k w_k x_k = sum_b [ scale_b * sum_{k in b} q_k x_k  +  bias_b * S_b ]
 ```
 
 so the whole correction is one f32 dot of the row's biases against a
-`cols/32`-element prefix computed once per gemv (`nnc_block_sums_f32`).
+`cols/32`-element prefix computed once per gemv (`llmcpu_block_sums_f32`).
 That keeps the kernel to four arguments and off the awkward path of
 horizontally reducing per block.
 
@@ -203,13 +203,13 @@ layout (default), Q4_S (`--q4`) or BF16 (`--bf16`):
 
 | ggml type | block | path |
 | --- | --- | --- |
-| F16 (1) | 1 elem / 2 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q4_0, Q4_1 (2, 3) | 32 elems / 18, 20 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q5_0, Q5_1 (6, 7) | 32 elems / 22, 24 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q8_0 (8) | 32 elems / 34 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q4_K (12) | 256 elems / 144 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q5_K (13) | 256 elems / 176 B | → F32 → nnc Q8_0, Q4_S or BF16 |
-| Q6_K (14) | 256 elems / 210 B | → F32 → nnc Q8_0, Q4_S or BF16 |
+| F16 (1) | 1 elem / 2 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q4_0, Q4_1 (2, 3) | 32 elems / 18, 20 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q5_0, Q5_1 (6, 7) | 32 elems / 22, 24 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q8_0 (8) | 32 elems / 34 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q4_K (12) | 256 elems / 144 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q5_K (13) | 256 elems / 176 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| Q6_K (14) | 256 elems / 210 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
 
 The 32-element types matter even in K-quant files: a matrix whose rows are
 not whole 256-element super-blocks cannot be K-quantized, so converters fall
@@ -274,14 +274,14 @@ Document register usage in a comment block at the top of each builder.
 
 | builder | shape | notes |
 | --- | --- | --- |
-| `nnc_build_dot_f32` | runtime `n` | reference/test kernel |
-| `nnc_build_gemv_f32` | rows, cols baked | reference/test kernel |
-| `nnc_build_gemv_bf16w_f32x` | rows, cols baked | 4 accumulators when `cols % 32 == 0` |
-| `nnc_build_gemv_bf16w_f32x_4row` | rows (×4), cols baked | shared x-tile across 4 rows |
-| `nnc_build_gemv_q8_0_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
-| `nnc_build_gemv_q4_s_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
-| `nnc_build_gemv_q8_0_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
-| `nnc_build_gemv_q4_s_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
+| `llmcpu_build_dot_f32` | runtime `n` | reference/test kernel |
+| `llmcpu_build_gemv_f32` | rows, cols baked | reference/test kernel |
+| `llmcpu_build_gemv_bf16w_f32x` | rows, cols baked | 4 accumulators when `cols % 32 == 0` |
+| `llmcpu_build_gemv_bf16w_f32x_4row` | rows (×4), cols baked | shared x-tile across 4 rows |
+| `llmcpu_build_gemv_q8_0_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
+| `llmcpu_build_gemv_q4_s_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
+| `llmcpu_build_gemv_q8_0_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
+| `llmcpu_build_gemv_q4_s_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
 
 BF16 → F32 in JIT is a free shift, not a lookup:
 
@@ -388,8 +388,8 @@ concurrent calls, at the cost of page-sized allocation overhead per kernel.
 
 ## 5. Threading
 
-A single static pool (`nnc_gemv_pool`) of `min(8, CPUs) - 1` workers plus the
-calling thread. Override the total with `NNC_THREADS`; it is hard-capped at
+A single static pool (`llmcpu_gemv_pool`) of `min(8, CPUs) - 1` workers plus the
+calling thread. Override the total with `LLMCPU_THREADS`; it is hard-capped at
 `MAX_THREADS` (64) because dispatch and the argmax reduction index
 fixed-size stack arrays by thread id.
 
@@ -406,7 +406,7 @@ gemvs on the single-threaded path where dispatch would dominate.
 Attention is the other parallel phase, and both kinds of batch use the same
 unit: a block of 256 keys aligned to absolute positions (`MODEL_ATTN_BLOCK`,
 [§6](#attention-and-gqa)). Decode with a long span (≥ 256 KB of K/V to read
-for the layer) is shared out by (KV head × block) with `nnc_parallel_for`;
+for the layer) is shared out by (KV head × block) with `llmcpu_parallel_for`;
 each item writes its block's partial — unnormalised output, max and sum —
 and the calling thread merges the partials in block order. A batch with long
 spans (a prefill well into the context, or an embedding model's whole
@@ -420,7 +420,7 @@ is the same bits whichever path, thread count or batch computes it.
 
 The Gated DeltaNet recurrence ([§6](#gated-deltanet-qwen-35-36-38)) is the
 third. Each value head's state depends only on its own inputs, so the heads
-are shared out with `nnc_parallel_for`, each running through the batch's
+are shared out with `llmcpu_parallel_for`, each running through the batch's
 tokens in order, once the batch's state work passes 64K floats (256 KB);
 the result is the same whichever thread runs a head.
 
@@ -477,7 +477,7 @@ times per row group.
 Most of the surrounding ops are indifferent to the batch, because the batch
 dimension is just more groups:
 
-- `nnc_rmsnorm_gamma_multi_f32(y, x, n_tok, n_embd, gamma, eps)` — the
+- `llmcpu_rmsnorm_gamma_multi_f32(y, x, n_tok, n_embd, gamma, eps)` — the
   per-token norms are already an `n_groups` loop.
 - Per-head Q/K norms become `n_tok * n_head` groups in a single call.
 - Activations and residual adds run over the whole `n_tok * dim` block.
@@ -504,7 +504,7 @@ for kv_head:
 `scores` is therefore sized `[n_head][256]` per slot, and attention traffic
 is divided by the GQA ratio.
 
-Blocks (`nnc_attn_block`, `nnc_attn_merge`, `nnc_attn_finish`) are the
+Blocks (`llmcpu_attn_block`, `llmcpu_attn_merge`, `llmcpu_attn_finish`) are the
 online-softmax form: each block is exp'd against its own max, and merging
 rescales by `exp(m_old − m_new)`. They are aligned to absolute positions —
 block `b` is keys `[256b, 256b + 255]` clipped to the span — and merged in
@@ -569,7 +569,7 @@ llama.cpp's `gemma4.cpp`:
 - The dense MLP's output gets its own norm (`post_ffw_norm_1`).
 - The router reads `rms_norm(x) / sqrt(n_embd) * ffn_gate_inp.scale` (no
   gamma) against F32 router rows, softmaxes over all experts, and keeps the
-  top 8 (`nnc_moe_top_k`: ties to the lower index), renormalised to sum to 1.
+  top 8 (`llmcpu_moe_top_k`: ties to the lower index), renormalised to sum to 1.
 - Each chosen expert runs on `rms_norm(x, pre_ffw_norm_2)`: its `[gate | up]`
   rows, `gelu(gate) * up`, its down rows, times the expert's
   `ffn_down_exps.scale` and its routing weight. The weighted sum gets
@@ -597,7 +597,7 @@ rather than a K/V cache. Following llama.cpp's `qwen35.cpp`, per token:
   stores A as −exp(A_log)), and a write strength, `sigmoid(x·w_β)`. These
   few rows stay F32, like a router.
 - The delta rule updates the head's `[d_v × d_k]` state S:
-  `S = decay·S;  S += β (v − S k) kᵀ;  o = S q` (`nnc_delta_rule_f32`, which
+  `S = decay·S;  S += β (v − S k) kᵀ;  o = S q` (`llmcpu_delta_rule_f32`, which
   reads, updates and rereads each row while it is in L1).
 - `o` is RMS-normed per head, scaled by gamma and by silu(z), where z has a
   projection of its own, and projected back.
@@ -611,9 +611,9 @@ sigmoid(gate) before the output projection. Their RoPE is interleaved
 multimodal RoPE over the first 64 of each head's 256 lanes; for text every
 position component is the token's position, which makes it NeoX RoPE on those
 lanes. The pre-MLP norm is stored as `post_attention_norm`, and a file may end
-with a multi-token-prediction block (`nextn_predict_layers`), which nnc skips.
+with a multi-token-prediction block (`nextn_predict_layers`), which llmcpu skips.
 
-**The recurrent state is the one thing in nnc that cannot be cut back.** K/V
+**The recurrent state is the one thing in llmcpu that cannot be cut back.** K/V
 past `cur_pos` are simply overwritten later; the state sums up the whole
 history. So `model_forward` at position 0 clears it, and the session saves a
 copy (with its hidden state) at the start of every call that evaluates more
@@ -633,7 +633,7 @@ the recurrence in order, and the convolution reads `[saved history | batch]`,
 so a 16-token prefill gives each token the state that one token at a time
 does (the `qwen35_batch_matches_steps` test).
 
-Checked against llama.cpp with the same BF16 weights (nnc `--bf16`, and
+Checked against llama.cpp with the same BF16 weights (llmcpu `--bf16`, and
 llama.cpp on an F32 copy so that it does not round activations): Qwen3.5-0.8B's
 logits match within 1.4e-5 over a 64-token prompt and 48 generated tokens, and
 Qwen3-0.6B's and Qwen2.5-0.5B's match as closely. Qwen3.8-27B, from its
@@ -659,7 +659,7 @@ token table) run through the same `layer_forward`, with three differences:
   normalised on its own.
 - **Tokens**: `[BOS] text [EOS]` (`add_eos_token`), cut to the context
   (2048 / 8192 tokens). The task prefix ("task: search result | query: ")
-  is the caller's; `nnc.h` lists EmbeddingGemma's.
+  is the caller's; `llmcpu.h` lists EmbeddingGemma's.
 
 Validated against Google's published similarities (the STS matrix within
 0.0007, the "Red Planet" search scores within 0.0004) and against
@@ -764,14 +764,14 @@ Turn formats come from the vocabulary:
   llama.cpp makes of the rendered template.
 
 **TranslateGemma** is a Gemma 3 model whose template takes a source and
-target language; nnc reads the template's 581-entry code → name table at
-load, and `nnc_session_translate` writes the prompt the template would. Other
+target language; llmcpu reads the template's 581-entry code → name table at
+load, and `llmcpu_session_translate` writes the prompt the template would. Other
 chat models get the same request as a user message (with a small built-in
 table of language names).
 
 ### Thinking
 
-`nnc_session_params.thinking` (the app's `--think`) lets a model that can
+`llmcpu_session_params.thinking` (the app's `--think`) lets a model that can
 reason do so before it answers: Gemma 4, and Qwen models whose template has
 an `enable_thinking` switch (Qwen3, 3.5, 3.6, 3.8). Each chat turn is then
 written as the template writes it with `enable_thinking` set (above), and
@@ -792,7 +792,7 @@ current turn back to its last marker.
 
 The reasoning stays in the context. The templates drop earlier turns'
 reasoning from the history they render (Qwen3.8's keeps it by default, its
-`preserve_thinking`). In nnc, though, the context *is* the K/V cache, so
+`preserve_thinking`). In llmcpu, though, the context *is* the K/V cache, so
 dropping a finished reply's reasoning would mean evaluating the answer after
 it again. A sliding-window ring or a Gated DeltaNet state cannot be cut back
 that far, so in practice it would mean evaluating the whole conversation
@@ -801,7 +801,7 @@ instead, so a thinking session wants a larger `n_ctx`.
 
 ## 7. Profiler
 
-`--perf` enables a fixed-slot wall-clock accumulator (`nnc_perf_scope`, RAII)
+`--perf` enables a fixed-slot wall-clock accumulator (`llmcpu_perf_scope`, RAII)
 and prints a breakdown after generation: ms, % of measured time, call count,
 µs/call, and effective GB/s for the phases that stream weights.
 
@@ -961,8 +961,8 @@ decode is close to the memory system and the list is mostly about bytes:
    the current nibble path — likely scalar GPR code inside the kernel.
    Note that `_M`/`_S` files are mixtures, so this also implies a Q6_K
    kernel before any real model loads zero-copy.
-2. **Fold the Q4 bias term into the emitted kernel.** `nnc_gemv_q4_s_f32x`
-   calls `nnc_dot_bf16_f32_simd` once per row for the
+2. **Fold the Q4 bias term into the emitted kernel.** `llmcpu_gemv_q4_s_f32x`
+   calls `llmcpu_dot_bf16_f32_simd` once per row for the
    `Σ bias_b · xsum_b` correction — a separate call, a third input stream
    and a horizontal reduction per row. Folding it in needs a spare
    register, which the 4-accumulator layout does not have; dropping the
@@ -974,7 +974,7 @@ decode is close to the memory system and the list is mostly about bytes:
    bandwidth tweaks. It needs a drafter made for the target; a generic path
    with an ordinary small draft model (Gemma 3 270M for Gemma 3) would bring
    it to the other families, at the cost of the draft model's own KV cache.
-   Qwen3.5 and 3.8 files carry an MTP block of their own (which nnc skips);
+   Qwen3.5 and 3.8 files carry an MTP block of their own (which llmcpu skips);
    using it means rewinding the Gated DeltaNet state past rejected guesses,
    so a copy of the state per drafted token.
    Rejection sampling (Leviathan et al.) instead of sample-and-match would
@@ -988,7 +988,7 @@ decode is close to the memory system and the list is mostly about bytes:
 ## 10. Testing
 
 `tests.cpp` is one translation unit, no framework: plain `bool` functions in
-a static list, run by `nnc --test`, exit code = failure count.
+a static list, run by `llmcpu --test`, exit code = failure count.
 
 Rules:
 
@@ -999,7 +999,7 @@ Rules:
 - Silent on success beyond `[PASS]` lines and the final summary.
 
 Coverage: CPU detection, public C API defaults and invalid-handle guards,
-`nnc_last_error()` truncation that never splits a UTF-8 character, the
+`llmcpu_last_error()` truncation that never splits a UTF-8 character, the
 streamed-text UTF-8 splitter (characters split across tokens, U+FFFD for
 invalid bytes), atomic replacement of an existing model download, JIT
 round-trips (immediate return, arithmetic, dot, gemv, cache reuse), the
@@ -1031,7 +1031,7 @@ Qwen3 with a sliding and a global layer on which a sliding layer's ring
 buffer matches a full buffer bit for bit through wraps and rewinds (and
 refuses a rewind past what it holds) and parallel decode attention matches
 a batch bit for bit, the refusal of Qwen
-files holding unknown tensors and of the Qwen architectures nnc does not
+files holding unknown tensors and of the Qwen architectures llmcpu does not
 implement, and `gguf_load` through a UTF-8 path outside the
 Windows ANSI code page (a tiny GGUF written to the temp directory) and its
 refusal of an array length the rest of the file cannot hold, of metadata

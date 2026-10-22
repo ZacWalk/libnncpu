@@ -1,18 +1,18 @@
-# nnc — Neural Net Compiler
+# llmcpu — run LLMs on the CPU
 
 **Read [docs/design.md](docs/design.md) first.** It is the single source of
-truth for how nnc works: layering, dtypes and the Q8_0 split layout, the JIT
+truth for how llmcpu works: layering, dtypes and the Q8_0 split layout, the JIT
 and its ABI, threading, the forward pass, the profiler, and the current
 performance picture. This file covers only the rules for *changing* the code.
 When you change behaviour, update `docs/design.md`; `README.md` and this file
 link to it rather than restating it. When you add, remove or repurpose a source
-file or change a flow, also update `docs/nnc-diagram.py` and re-run it to
-redraw `nnc-diagram.png`.
+file or change a flow, also update `docs/llmcpu-diagram.py` and re-run it to
+redraw `llmcpu-diagram.png`.
 
 ## Project identity
 
-- **Name:** `nnc` (neural net compiler). Use this name in all new docs, comments, log prefixes, CLI help text, and identifiers.
-- **Executable:** one binary, `nnc.exe` (Debug: `nnc-d.exe`) on Windows; `nnc` / `nnc-d` on Linux. No second exe for tests, no second exe for tooling.
+- **Name:** `llmcpu` (run LLMs on the CPU); the library and the repository are `libllmcpu`. Use this name in all new docs, comments, log prefixes, CLI help text, and identifiers.
+- **Executable:** one binary, `llmcpu.exe` (Debug: `llmcpu-d.exe`) on Windows; `llmcpu` / `llmcpu-d` on Linux. No second exe for tests, no second exe for tooling.
 - **Platforms:** Windows x64 (MSVC v143+) and Linux x64 (g++ 10+ / clang++ 12+, including WSL2). C++20, C17. Build system is CMake + Ninja on both.
 - **CPU baseline:** AVX2 + FMA. Do **not** use AVX-512 intrinsics or codegen. Detect AVX2/FMA at startup; refuse to run on older CPUs.
 - **No new dependencies** without an explicit ask. Must build with only MSVC + the Windows SDK, or g++/clang + libstdc++.
@@ -21,41 +21,41 @@ redraw `nnc-diagram.png`.
 
 Keep the two source components in their current directories; keep each
 directory internally flat. The stable library interface is the plain-C
-`src/libnnc/nnc.h`; other library headers are private implementation details.
+`src/libllmcpu/llmcpu.h`; other library headers are private implementation details.
 
 ```
-CMakeLists.txt               CMake build, targets libnnc and nnc
+CMakeLists.txt               CMake build, targets libllmcpu and llmcpu
 CMakePresets.json            `release` / `debug` presets
 dd.ps1                       Windows dev driver: run / test / download
 .github/workflows/           CI: linux.yml, windows.yml
 docs/design.md               how it works — keep this current
 docs/models.md               per-model measured speed / footprint / what won't load
-docs/nnc-diagram.py          draws nnc-diagram.png, the README figure (Python + Pillow)
-docs/nnc-demo.py             records a real chat (Linux/WSL) and renders ncc-prompt.gif, the README animation
-src/libnnc/                  model/runtime, tokenizer/session, GGUF, kernels, JIT, OS abstraction
-src/appnnc/                  CLI, chat + translate, embeddings, model picker/downloader, UI/platform, tests
+docs/llmcpu-diagram.py       draws llmcpu-diagram.png, the README figure (Python + Pillow)
+docs/llmcpu-demo.py          records a real chat (Linux/WSL) and renders ncc-prompt.gif, the README animation
+src/libllmcpu/               model/runtime, tokenizer/session, GGUF, kernels, JIT, OS abstraction
+src/appllmcpu/               CLI, chat + translate, embeddings, model picker/downloader, UI/platform, tests
 examples/                    plain-C consumers of the public API: minimal.c, embed.c, function_call.c
 cmake/                       CMake package config and dd project command
 models/                      weight files (.gguf)
 build/                       CMake trees, one per host+preset (gitignored)
-exe/                         app output (nnc(.exe), nnc-d(.exe))
+exe/                         app output (llmcpu(.exe), llmcpu-d(.exe))
 ```
 
 **OS isolation rule:** no `windows.h`, `<intrin.h>`, `<sys/mman.h>`,
-`<unistd.h>` etc. outside `src/libnnc/sys_win.cpp` /
-`src/libnnc/sys_linux.cpp`. New OS functionality goes through a new
-`sys_*` function declared in `src/libnnc/sys.h` and implemented in both
+`<unistd.h>` etc. outside `src/libllmcpu/sys_win.cpp` /
+`src/libllmcpu/sys_linux.cpp`. New OS functionality goes through a new
+`sys_*` function declared in `src/libllmcpu/sys.h` and implemented in both
 backends.
 
 **New source files must be added to the appropriate explicit source list in
 `CMakeLists.txt`** — a new `.cpp` silently does nothing until it is listed.
 
-**No computation graph.** `src/libnnc/model.cpp` calls kernels directly. Do
+**No computation graph.** `src/libllmcpu/model.cpp` calls kernels directly. Do
 not add a graph or op-dispatch layer without a concrete need.
 
 ## CLI conventions
 
-The executable is one mode-dispatched app. Bare `nnc` searches `./models`,
+The executable is one mode-dispatched app. Bare `llmcpu` searches `./models`,
 `$HOME/.lmstudio/models` and `$HOME/models`; it uses the only model found or
 asks the user to choose when there are several. If none are found, it offers
 the download catalogue and confirms before downloading. `-m` accepts either a
@@ -69,50 +69,50 @@ Sampling defaults to temperature 0.7, top-k 40, top-p 0.95 and min-p 0.05;
 temperature zero selects greedy decoding. `-n` defaults to zero (generate
 until end-of-turn or context full).
 
-- `nnc --download [NAME]` — choose from the catalogue or download a named entry.
-- `nnc --list-models` — list discovered local GGUF files.
-- `nnc --test` — run all self-tests; tests live in `src/appnnc/tests.cpp`.
+- `llmcpu --download [NAME]` — choose from the catalogue or download a named entry.
+- `llmcpu --list-models` — list discovered local GGUF files.
+- `llmcpu --test` — run all self-tests; tests live in `src/appllmcpu/tests.cpp`.
 - `--translate FROM:TO` — translate each message (TranslateGemma's prompt; any
   chat model). `/translate` switches it in the REPL.
 - `--task NAME`, `--dim N` — for text-embedding models, which `run_chat` hands
-  to `src/appnnc/embed.cpp`.
+  to `src/appllmcpu/embed.cpp`.
 - `--draft FILE`, `--no-draft`, `--draft-n N` — the MTP drafter. A Gemma 4
   model looks for `mtp-<model>*.gguf` on its own; an automatically found
   drafter that does not fit is dropped with a note, a `--draft` one is an
   error.
 - `--kv-f32` — keep the K/V cache in F32 rather than the default BF16
-  (`nnc_session_params.kv_type`).
+  (`llmcpu_session_params.kv_type`).
 - `--think` — let a model with a thinking mode (Gemma 4; Qwen 3, 3.5, 3.6,
-  3.8) reason before it answers (`nnc_session_params.thinking`). The app
+  3.8) reason before it answers (`llmcpu_session_params.thinking`). The app
   shows the reasoning dimmed on stderr, so stdout carries only the answer.
-- Diagnostic modes are declared in `src/appnnc/cli.cpp`; update its parser
+- Diagnostic modes are declared in `src/appllmcpu/cli.cpp`; update its parser
   and help text together when adding a CLI option.
 - On Windows, the app converts argv and file paths through the platform layer;
   paths exposed by the C API are UTF-8.
 
-Quantization belongs to `libnnc`'s model loader. Callers select a
-`nnc_weight_format` in `nnc_model_params`; no app code should add a separate
+Quantization belongs to `libllmcpu`'s model loader. Callers select a
+`llmcpu_weight_format` in `llmcpu_model_params`; no app code should add a separate
 quantization pass.
 
 ### Chat app
 
-The app's REPL is implemented in `src/appnnc/chat.cpp`. The console,
+The app's REPL is implemented in `src/appllmcpu/chat.cpp`. The console,
 interrupt, and download code is native, so it lives in
-`src/libnnc/sys_win.cpp` / `sys_linux.cpp`; `src/appnnc/platform.cpp`
+`src/libllmcpu/sys_win.cpp` / `sys_linux.cpp`; `src/appllmcpu/platform.cpp`
 adapts it to the app's interrupt scopes and progress callbacks.
 Chat templates — including FunctionGemma's developer turn,
 TranslateGemma's prompt and each family's thinking switch — are applied by
-`libnnc` based on the vocabulary, not by CLI code; so is the split of a
+`libllmcpu` based on the vocabulary, not by CLI code; so is the split of a
 reply into its reasoning (`on_thinking`) and its answer (`on_text`), which
 must never carry reasoning. Keep the C API's one-session/one-driving-thread
 contract and its UTF-8 callback guarantee intact. Drafters (`mtp-*`) are
 catalogue entries but stay out of the first-run menu: they cannot run on
 their own.
 
-## Tests (`src/appnnc/tests.cpp`)
+## Tests (`src/appllmcpu/tests.cpp`)
 
 - Single translation unit. No framework. Plain functions returning `bool`, collected in a static array, run sequentially.
-- Each test prints `[PASS]` / `[FAIL] reason` with a stable name. Final line: `nnc: N passed, M failed`. Exit code = number of failures.
+- Each test prints `[PASS]` / `[FAIL] reason` with a stable name. Final line: `llmcpu: N passed, M failed`. Exit code = number of failures.
 - Cover both app-level helpers and JIT/SIMD primitives (allocator, emitter encodings, dot/gemv numerical equivalence to a scalar reference, gelu/softmax/layernorm/rmsnorm/swiglu/rope/softcap, bf16-W and Q8_0-W gemv, three-token batch gemvs bit-identical to single-vector ones, Q8_0/legacy/K-quant dequant, both embedding-row lookups, MoE top-k, attention spans, blocked attention with F32/BF16 K/V, sliding-window rings and parallel decode attention, embedding pooling, the tokenizer's user-defined tokens, pre-tokenizer splits and chat-format detection, chat turns with thinking on and off and the split of a reply into reasoning and answer, the Gated DeltaNet kernels, and a synthetic Qwen3.5 model's batching and recurrent-state handling).
 - JIT numerical tests compare against a scalar reference within a relative tolerance (start at `1e-4`); FMA rounding will differ from naive scalar order — that is expected, not a bug.
 - Tests must not require model files. Generate synthetic inputs (a tiny GGUF in the temp directory is fine).
@@ -124,7 +124,7 @@ Current test count: **63 tests, all passing**.
 These are the ones most easily broken by a well-meaning change. The reasoning
 behind each lives in [docs/design.md](docs/design.md).
 
-- **No computation graph.** Call kernels directly from `src/libnnc/model.cpp`.
+- **No computation graph.** Call kernels directly from `src/libllmcpu/model.cpp`.
 - **`vzeroupper` before every `ret`** in emitted code. Non-negotiable.
 - **Kernels assume the Win64 ABI**; every builder starts with
   `emit_win64_arg_shuffle(n_int_args)` so Linux works with the same encoders.
@@ -179,17 +179,17 @@ behind each lives in [docs/design.md](docs/design.md).
   or re-evaluate a token the state has already taken in.
 - **Forward scratch lives in the session cache** and is sized once by
   `model_kv_init`; preserve the no-reallocation hot path after setup.
-- **`nnc_gemv_pool` thread count is capped at `MAX_THREADS`** because dispatch
+- **`llmcpu_gemv_pool` thread count is capped at `MAX_THREADS`** because dispatch
   and the argmax reduction index fixed-size stack arrays by thread id.
 - **Packed weights are decoded exactly once, at load**, straight into the
   target layout — never via an intermediate whole-tensor BF16 or F32 image.
-- **`src/libnnc/baseline.cpp` is built without AVX flags** and holds the CPU
+- **`src/libllmcpu/baseline.cpp` is built without AVX flags** and holds the CPU
   check plus every public function that needs no model, so an old CPU gets
-  `NNC_ERR_UNSUPPORTED_CPU` rather than a crash. Keep templates, standard
+  `LLMCPU_ERR_UNSUPPORTED_CPU` rather than a crash. Keep templates, standard
   containers and other headers' inline functions out of it (the linker may
-  keep their AVX-compiled copies), and keep `/GL` off libnnc.
+  keep their AVX-compiled copies), and keep `/GL` off libllmcpu.
 
-## Runtime (`src/libnnc/runtime.cpp` / `runtime.h`)
+## Runtime (`src/libllmcpu/runtime.cpp` / `runtime.h`)
 
 The assert handler, dtype table, tensor descriptors and sizes, timers, and the
 `--perf` phase profiler. Nothing else: errors and logging live in
@@ -197,7 +197,7 @@ The assert handler, dtype table, tensor descriptors and sizes, timers, and the
 load-time decode path and the `token_embd` handling are described in
 [docs/design.md §3](docs/design.md#3-data-types).
 
-Model-owned tensor descriptors live in `nnc_model::tensors`; their weight
+Model-owned tensor descriptors live in `llmcpu_model::tensors`; their weight
 bytes live in the GGUF mapping or in model-owned decode buffers. Preserve that
 ownership split.
 
@@ -228,8 +228,8 @@ host OS (`build/Windows-release`, `build/Linux-debug`, …) so a Windows and a
 WSL build of the same tree can coexist.
 
 ```bash
-cmake --preset release && cmake --build --preset release   # -> exe/nnc[.exe]
-cmake --preset debug   && cmake --build --preset debug     # -> exe/nnc-d[.exe]
+cmake --preset release && cmake --build --preset release   # -> exe/llmcpu[.exe]
+cmake --preset debug   && cmake --build --preset debug     # -> exe/llmcpu-d[.exe]
 ctest --preset debug                                       # runs --test
 ```
 
@@ -239,7 +239,7 @@ calls `cl.exe` directly, so this is required) before invoking CMake:
 ```powershell
 .\dd.ps1 build                        # build Debug and Release
 .\dd.ps1 test                         # build, then run the self-tests
-.\dd.ps1 run -- --help                # run nnc with arguments (stdin is closed)
+.\dd.ps1 run -- --help                # run llmcpu with arguments (stdin is closed)
 .\dd.ps1 download --dry-run           # list the downloadable models
 .\dd.ps1 download --name all --yes    # fetch them all into .\models
 ```
@@ -251,7 +251,7 @@ Run from a **x64 Native Tools Command Prompt** or a VS Developer PowerShell:
 ```powershell
 cmake --preset debug
 cmake --build --preset debug
-.\exe\nnc-d.exe --test
+.\exe\llmcpu-d.exe --test
 ```
 
 ### Linux / WSL
@@ -259,17 +259,17 @@ cmake --build --preset debug
 ```bash
 sudo apt-get install -y cmake ninja-build g++
 cmake --preset debug && cmake --build --preset debug
-./exe/nnc-d --test
+./exe/llmcpu-d --test
 ```
 
 CI (`.github/workflows/linux.yml`, `windows.yml`) builds both presets and
 runs `--test` on every push and PR to `master`; the Linux job also builds
-the C examples so `nnc.h` stays valid C. Keep both green.
+the C examples so `llmcpu.h` stays valid C. Keep both green.
 
 ## House style
 
 - C++20, exceptions allowed but not used in hot paths.
-- **Asserts:** use `NNC_ASSERT(expr)` from `runtime.h`. It prints `nnc: ASSERT failed: <expr> at <file>:<line>` to stderr and exits via `std::_Exit` — no modal message box. Plain `assert(...)` is acceptable inside the emitters for build-time invariants but `NNC_ASSERT` is preferred in any new runtime / op code.
+- **Asserts:** use `LLMCPU_ASSERT(expr)` from `runtime.h`. It prints `llmcpu: ASSERT failed: <expr> at <file>:<line>` to stderr and exits via `std::_Exit` — no modal message box. Plain `assert(...)` is acceptable inside the emitters for build-time invariants but `LLMCPU_ASSERT` is preferred in any new runtime / op code.
 - Tabs for indentation in existing files (matches current code); do not reformat unrelated lines.
 - New files: same brace style as `main.cpp` (Allman, tabs).
 - No new dependencies without an explicit ask. The project must build with only MSVC + the Windows SDK on Windows, and only g++/clang + libstdc++ on Linux.
@@ -283,7 +283,7 @@ This repository vendors the [dd](https://github.com/ZacWalk/dd) build driver as
 plain upstream files: `dd.ps1` plus `.dd/`, with hashes recorded in
 [docs/dd-upstream.json](docs/dd-upstream.json). Project settings live in
 `dd.psd1`, dependency pins live in `cmake/dd-dependencies.json` with
-`dependencies.owner = 'dd'`, and `.\dd.ps1 commands --json` lists nnc's
+`dependencies.owner = 'dd'`, and `.\dd.ps1 commands --json` lists llmcpu's
 project-specific commands. dd's
 [two modes](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md#two-modes)
 and [commands](https://github.com/ZacWalk/dd/blob/main/docs/cli.md#commands)
@@ -294,7 +294,7 @@ For normal verification:
 ```pwsh
 .\dd.ps1 doctor --json
 .\dd.ps1 build
-.\dd.ps1 test --label nnc
+.\dd.ps1 test --label llmcpu
 ```
 
 ### Project commands

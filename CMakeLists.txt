@@ -1,34 +1,34 @@
-# nnc — Neural Net Compiler
+# llmcpu — run LLMs on the CPU
 #
 # Targets:
-#   libnnc       static library (nnc.lib / libnnc.a): GGUF loading, the JIT,
+#   libllmcpu    static library (llmcpu.lib / libllmcpu.a): GGUF loading, the JIT,
 #                the kernels, the forward pass, the tokenizer and sessions.
-#                Its public API is the one header src/libnnc/nnc.h.
-#   nnc          the command-line app (src/appnnc): chat REPL, model picker
+#                Its public API is the one header src/libllmcpu/llmcpu.h.
+#   llmcpu       the command-line app (src/appllmcpu): chat REPL, model picker
 #                and downloader, inspection tools, and the self-tests (--test).
-#   nnc-minimal, nnc-embed, nnc-function-call
-#                optional plain-C consumers of nnc.h (examples/): one chat
+#   llmcpu-minimal, llmcpu-embed, llmcpu-function-call
+#                optional plain-C consumers of llmcpu.h (examples/): one chat
 #                message, semantic search, and a FunctionGemma call.
 #
-#   cmake --preset release && cmake --build --preset release   -> exe/nnc[.exe]
-#   cmake --preset debug   && cmake --build --preset debug     -> exe/nnc-d[.exe]
+#   cmake --preset release && cmake --build --preset release   -> exe/llmcpu[.exe]
+#   cmake --preset debug   && cmake --build --preset debug     -> exe/llmcpu-d[.exe]
 #
-# Using libnnc from another CMake project:
-#   add_subdirectory(path/to/nnc)    # the app and examples are skipped there
-#   target_link_libraries(myapp PRIVATE nnc::nnc)
+# Using libllmcpu from another CMake project:
+#   add_subdirectory(path/to/libllmcpu)    # the app and examples are skipped there
+#   target_link_libraries(myapp PRIVATE llmcpu::llmcpu)
 #
 # Requires: CMake 3.21+, Ninja, and MSVC v143+ / g++ 10+ / clang++ 12+.
 # Target CPU baseline is x86-64 with AVX2 + FMA.
 
 cmake_minimum_required(VERSION 3.21)
 
-project(nnc VERSION 0.3.0 LANGUAGES C CXX)
+project(llmcpu VERSION 0.3.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-option(NNC_BUILD_APP "Build the nnc command-line app" ${PROJECT_IS_TOP_LEVEL})
-option(NNC_BUILD_EXAMPLES "Build the examples" OFF)
+option(LLMCPU_BUILD_APP "Build the llmcpu command-line app" ${PROJECT_IS_TOP_LEVEL})
+option(LLMCPU_BUILD_EXAMPLES "Build the examples" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -45,12 +45,12 @@ find_package(Threads REQUIRED)
 # ---- compiler settings shared by every target ------------------------------
 
 if(MSVC)
-	set(NNC_COMMON_DEFINITIONS _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE $<$<CONFIG:Debug>:_DEBUG>)
+	set(LLMCPU_COMMON_DEFINITIONS _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE $<$<CONFIG:Debug>:_DEBUG>)
 	# No /GL (whole-program optimisation): its objects link only with the exact
-	# toolset that built them, which would make an installed nnc.lib unusable
+	# toolset that built them, which would make an installed llmcpu.lib unusable
 	# elsewhere, and cross-file inlining could carry AVX2 code into
 	# baseline.cpp's CPU gate.
-	set(NNC_COMMON_OPTIONS
+	set(LLMCPU_COMMON_OPTIONS
 		/W3
 		/permissive-
 		/Zc:__cplusplus
@@ -58,138 +58,138 @@ if(MSVC)
 		/Zi
 		$<$<NOT:$<CONFIG:Debug>>:/O2;/Oi;/Ot;/Gy>
 	)
-	set(NNC_LINK_OPTIONS /DEBUG $<$<NOT:$<CONFIG:Debug>>:/OPT:REF;/OPT:ICF>)
-	set(NNC_SIMD_FLAGS /arch:AVX2)
-	set(NNC_FAST_MATH /fp:fast)
+	set(LLMCPU_LINK_OPTIONS /DEBUG $<$<NOT:$<CONFIG:Debug>>:/OPT:REF;/OPT:ICF>)
+	set(LLMCPU_SIMD_FLAGS /arch:AVX2)
+	set(LLMCPU_FAST_MATH /fp:fast)
 else()
-	set(NNC_COMMON_DEFINITIONS $<$<CONFIG:Debug>:_DEBUG>)
-	set(NNC_COMMON_OPTIONS
+	set(LLMCPU_COMMON_DEFINITIONS $<$<CONFIG:Debug>:_DEBUG>)
+	set(LLMCPU_COMMON_OPTIONS
 		-Wall -Wextra
 		-Wno-unused-parameter
 		-Wno-missing-field-initializers
 		$<$<CONFIG:Debug>:-O0;-g>
 		$<$<NOT:$<CONFIG:Debug>>:-O3>
 	)
-	set(NNC_LINK_OPTIONS)
-	set(NNC_SIMD_FLAGS -mavx2 -mfma -mf16c)
-	set(NNC_FAST_MATH $<$<NOT:$<CONFIG:Debug>>:-ffast-math;-fno-finite-math-only>)
+	set(LLMCPU_LINK_OPTIONS)
+	set(LLMCPU_SIMD_FLAGS -mavx2 -mfma -mf16c)
+	set(LLMCPU_FAST_MATH $<$<NOT:$<CONFIG:Debug>>:-ffast-math;-fno-finite-math-only>)
 endif()
 
-# ---- libnnc -----------------------------------------------------------------
+# ---- libllmcpu --------------------------------------------------------------
 #
 # Source lists are explicit, not globbed: a new .cpp does nothing until it is
 # listed here.
 
-# Code that must run on any x86-64 CPU: the check that decides whether nnc
+# Code that must run on any x86-64 CPU: the check that decides whether llmcpu
 # can run at all, and every public function a caller can reach before it has
 # passed (see baseline.cpp). Built without AVX flags.
-set(LIBNNC_PORTABLE_SOURCES
-	src/libnnc/baseline.cpp
-	src/libnnc/sys_linux.cpp
-	src/libnnc/sys_win.cpp
+set(LIBLLMCPU_PORTABLE_SOURCES
+	src/libllmcpu/baseline.cpp
+	src/libllmcpu/sys_linux.cpp
+	src/libllmcpu/sys_win.cpp
 )
 
 # Everything else: kernels, model and runtime, built for AVX2 + FMA.
-set(LIBNNC_SIMD_SOURCES
-	src/libnnc/emitter_avx2.cpp
-	src/libnnc/emitter_x64.cpp
-	src/libnnc/gguf.cpp
-	src/libnnc/jit_buffer.cpp
-	src/libnnc/jit_kernel.cpp
-	src/libnnc/jit_ops.cpp
-	src/libnnc/model.cpp
-	src/libnnc/nn_ops.cpp
-	src/libnnc/nnc.cpp
-	src/libnnc/runtime.cpp
-	src/libnnc/session.cpp
-	src/libnnc/tokenizer.cpp
+set(LIBLLMCPU_SIMD_SOURCES
+	src/libllmcpu/emitter_avx2.cpp
+	src/libllmcpu/emitter_x64.cpp
+	src/libllmcpu/gguf.cpp
+	src/libllmcpu/jit_buffer.cpp
+	src/libllmcpu/jit_kernel.cpp
+	src/libllmcpu/jit_ops.cpp
+	src/libllmcpu/model.cpp
+	src/libllmcpu/nn_ops.cpp
+	src/libllmcpu/llmcpu.cpp
+	src/libllmcpu/runtime.cpp
+	src/libllmcpu/session.cpp
+	src/libllmcpu/tokenizer.cpp
 )
-set_source_files_properties(${LIBNNC_SIMD_SOURCES} PROPERTIES COMPILE_OPTIONS "${NNC_SIMD_FLAGS}")
+set_source_files_properties(${LIBLLMCPU_SIMD_SOURCES} PROPERTIES COMPILE_OPTIONS "${LLMCPU_SIMD_FLAGS}")
 
-add_library(libnnc STATIC ${LIBNNC_PORTABLE_SOURCES} ${LIBNNC_SIMD_SOURCES})
-add_library(nnc::nnc ALIAS libnnc)
-set_target_properties(libnnc PROPERTIES OUTPUT_NAME nnc EXPORT_NAME nnc) # nnc.lib / libnnc.a
-target_include_directories(libnnc PUBLIC
-	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/libnnc>
+add_library(libllmcpu STATIC ${LIBLLMCPU_PORTABLE_SOURCES} ${LIBLLMCPU_SIMD_SOURCES})
+add_library(llmcpu::llmcpu ALIAS libllmcpu)
+set_target_properties(libllmcpu PROPERTIES OUTPUT_NAME llmcpu EXPORT_NAME llmcpu) # llmcpu.lib / libllmcpu.a
+target_include_directories(libllmcpu PUBLIC
+	$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/libllmcpu>
 	$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(libnnc PUBLIC Threads::Threads)
+target_link_libraries(libllmcpu PUBLIC Threads::Threads)
 if(WIN32)
-	target_link_libraries(libnnc PRIVATE winhttp shell32)
+	target_link_libraries(libllmcpu PRIVATE winhttp shell32)
 endif()
-target_compile_definitions(libnnc PRIVATE ${NNC_COMMON_DEFINITIONS} NNC_VERSION="${PROJECT_VERSION}")
-target_compile_options(libnnc PRIVATE ${NNC_COMMON_OPTIONS} ${NNC_FAST_MATH})
+target_compile_definitions(libllmcpu PRIVATE ${LLMCPU_COMMON_DEFINITIONS} LLMCPU_VERSION="${PROJECT_VERSION}")
+target_compile_options(libllmcpu PRIVATE ${LLMCPU_COMMON_OPTIONS} ${LLMCPU_FAST_MATH})
 
-install(TARGETS libnnc EXPORT nncTargets
+install(TARGETS libllmcpu EXPORT llmcpuTargets
 	ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 	INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
-install(FILES src/libnnc/nnc.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES src/libllmcpu/llmcpu.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 configure_package_config_file(
-	cmake/nncConfig.cmake.in
-	"${CMAKE_CURRENT_BINARY_DIR}/nncConfig.cmake"
-	INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/nnc"
+	cmake/llmcpuConfig.cmake.in
+	"${CMAKE_CURRENT_BINARY_DIR}/llmcpuConfig.cmake"
+	INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/llmcpu"
 )
 write_basic_package_version_file(
-	"${CMAKE_CURRENT_BINARY_DIR}/nncConfigVersion.cmake"
+	"${CMAKE_CURRENT_BINARY_DIR}/llmcpuConfigVersion.cmake"
 	VERSION "${PROJECT_VERSION}"
 	COMPATIBILITY SameMajorVersion
 )
-install(EXPORT nncTargets FILE nncTargets.cmake NAMESPACE nnc::
-	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/nnc"
+install(EXPORT llmcpuTargets FILE llmcpuTargets.cmake NAMESPACE llmcpu::
+	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/llmcpu"
 )
 install(FILES
-	"${CMAKE_CURRENT_BINARY_DIR}/nncConfig.cmake"
-	"${CMAKE_CURRENT_BINARY_DIR}/nncConfigVersion.cmake"
-	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/nnc"
+	"${CMAKE_CURRENT_BINARY_DIR}/llmcpuConfig.cmake"
+	"${CMAKE_CURRENT_BINARY_DIR}/llmcpuConfigVersion.cmake"
+	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/llmcpu"
 )
 
-# ---- the nnc app ------------------------------------------------------------
+# ---- the llmcpu app ---------------------------------------------------------
 
-if(NNC_BUILD_APP)
-	add_executable(nnc
-		src/appnnc/chat.cpp
-		src/appnnc/cli.cpp
-		src/appnnc/devtools.cpp
-		src/appnnc/embed.cpp
-		src/appnnc/main.cpp
-		src/appnnc/models.cpp
-		src/appnnc/platform.cpp
-		src/appnnc/tests.cpp
-		src/appnnc/ui.cpp
+if(LLMCPU_BUILD_APP)
+	add_executable(llmcpu
+		src/appllmcpu/chat.cpp
+		src/appllmcpu/cli.cpp
+		src/appllmcpu/devtools.cpp
+		src/appllmcpu/embed.cpp
+		src/appllmcpu/main.cpp
+		src/appllmcpu/models.cpp
+		src/appllmcpu/platform.cpp
+		src/appllmcpu/tests.cpp
+		src/appllmcpu/ui.cpp
 	)
-	target_link_libraries(nnc PRIVATE libnnc)
-	target_compile_definitions(nnc PRIVATE ${NNC_COMMON_DEFINITIONS} $<$<BOOL:${MSVC}>:_CONSOLE>)
-	target_compile_options(nnc PRIVATE ${NNC_COMMON_OPTIONS})
-	target_link_options(nnc PRIVATE ${NNC_LINK_OPTIONS})
-	# Debug builds are nnc-d so both binaries can live in exe/ side by side.
-	set_target_properties(nnc PROPERTIES
-		OUTPUT_NAME nnc
-		OUTPUT_NAME_DEBUG nnc-d
+	target_link_libraries(llmcpu PRIVATE libllmcpu)
+	target_compile_definitions(llmcpu PRIVATE ${LLMCPU_COMMON_DEFINITIONS} $<$<BOOL:${MSVC}>:_CONSOLE>)
+	target_compile_options(llmcpu PRIVATE ${LLMCPU_COMMON_OPTIONS})
+	target_link_options(llmcpu PRIVATE ${LLMCPU_LINK_OPTIONS})
+	# Debug builds are llmcpu-d so both binaries can live in exe/ side by side.
+	set_target_properties(llmcpu PROPERTIES
+		OUTPUT_NAME llmcpu
+		OUTPUT_NAME_DEBUG llmcpu-d
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/exe"
 	)
 	foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
 		string(TOUPPER "${cfg}" cfg_upper)
-		set_target_properties(nnc PROPERTIES
+		set_target_properties(llmcpu PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY_${cfg_upper} "${CMAKE_SOURCE_DIR}/exe")
 	endforeach()
 
 	enable_testing()
-	add_test(NAME nnc-selftest COMMAND nnc --test)
-	set_tests_properties(nnc-selftest PROPERTIES LABELS nnc)
+	add_test(NAME llmcpu-selftest COMMAND llmcpu --test)
+	set_tests_properties(llmcpu-selftest PROPERTIES LABELS llmcpu)
 endif()
 
 # ---- examples ---------------------------------------------------------------
 
-if(NNC_BUILD_EXAMPLES)
-	# Plain C against nnc.h; linked with the C++ driver because libnnc is C++.
+if(LLMCPU_BUILD_EXAMPLES)
+	# Plain C against llmcpu.h; linked with the C++ driver because libllmcpu is C++.
 	foreach(example minimal embed function_call)
-		string(REPLACE "_" "-" target "nnc-${example}")
+		string(REPLACE "_" "-" target "llmcpu-${example}")
 		add_executable(${target} examples/${example}.c)
-		target_link_libraries(${target} PRIVATE libnnc)
+		target_link_libraries(${target} PRIVATE libllmcpu)
 		target_compile_options(${target} PRIVATE $<IF:$<BOOL:${MSVC}>,/W3,-Wall>)
-		target_link_options(${target} PRIVATE ${NNC_LINK_OPTIONS})
+		target_link_options(${target} PRIVATE ${LLMCPU_LINK_OPTIONS})
 		set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
 	endforeach()
 endif()

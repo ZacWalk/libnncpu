@@ -1,8 +1,8 @@
 #requires -Version 7.4
-# dd project command backing script for nnc.
+# dd project command backing script for llmcpu.
 #
 # Downloads the same catalogue as the app, defined once in
-# src/appnnc/model_catalog.def.
+# src/appllmcpu/model_catalog.def.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -15,11 +15,11 @@ if ($request.schema -ne 1 -or $request.projectRoot -ne $root -or $request.parame
 Set-Location $root
 
 $models = [ordered]@{}
-$catalogFile = Join-Path $root 'src\appnnc\model_catalog.def'
-$catalogLines = Get-Content -LiteralPath $catalogFile | Where-Object { $_ -match '^\s*NNC_MODEL\(' }
+$catalogFile = Join-Path $root 'src\appllmcpu\model_catalog.def'
+$catalogLines = Get-Content -LiteralPath $catalogFile | Where-Object { $_ -match '^\s*LLMCPU_MODEL\(' }
 if (-not $catalogLines) { throw "No model entries found in '$catalogFile'." }
 foreach ($line in $catalogLines) {
-    $match = [regex]::Match($line, '^NNC_MODEL\("([^"]+)", "([^"]+)", "([^"]+)", ([0-9]+), "([^"]+)"\)$')
+    $match = [regex]::Match($line, '^LLMCPU_MODEL\("([^"]+)", "([^"]+)", "([^"]+)", ([0-9]+), "([^"]+)"\)$')
     if (-not $match.Success) { throw "Cannot parse model catalogue entry: $line" }
     $bytes = [uint64]::Parse($match.Groups[4].Value, [Globalization.CultureInfo]::InvariantCulture)
     $models[$match.Groups[1].Value] = @{

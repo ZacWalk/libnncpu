@@ -47,11 +47,11 @@ jobs:
         run: cmake --build --preset debug
 
       - name: Test
-        run: ./exe/nnc-d --test
+        run: ./exe/llmcpu-d --test
 
-      # The C examples are the only C (not C++) consumers of nnc.h: they keep
+      # The C examples are the only C (not C++) consumers of llmcpu.h: they keep
       # the public header valid C.
       - name: Build the C examples
         run: |
-          cmake -S . -B build/examples -G Ninja -DCMAKE_BUILD_TYPE=Release -DNNC_BUILD_APP=OFF -DNNC_BUILD_EXAMPLES=ON
+          cmake -S . -B build/examples -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLMCPU_BUILD_APP=OFF -DLLMCPU_BUILD_EXAMPLES=ON
           cmake --build build/examples

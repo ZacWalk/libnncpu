@@ -1,9 +1,9 @@
 @{
     schema = 1
     project = @{
-        name = 'nnc'
+        name = 'libllmcpu'
         type = 'cli'
-        'default-target' = 'nnc'
+        'default-target' = 'llmcpu'
     }
     dependencies = @{ owner = 'dd' }
     build = @{
@@ -18,12 +18,12 @@
     }
     targets = @(
         @{
-            id = 'nnc'
+            id = 'llmcpu'
             kind = 'cli'
-            'cmake-target' = 'nnc'
-            'test-label' = 'nnc'
-            'debug-path' = 'exe/nnc-d{exe}'
-            'release-path' = 'exe/nnc{exe}'
+            'cmake-target' = 'llmcpu'
+            'test-label' = 'llmcpu'
+            'debug-path' = 'exe/llmcpu-d{exe}'
+            'release-path' = 'exe/llmcpu{exe}'
         }
     )
     commands = @{
