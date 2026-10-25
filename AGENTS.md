@@ -1,4 +1,4 @@
-# llmcpu — run LLMs on the CPU
+# libnncpu — run LLMs on the CPU
 
 **Read [docs/design.md](docs/design.md) first.** It is the single source of
 truth for how llmcpu works: layering, dtypes and the Q8_0 split layout, the JIT
@@ -11,7 +11,7 @@ redraw `llmcpu-diagram.png`.
 
 ## Project identity
 
-- **Name:** `llmcpu` (run LLMs on the CPU); the library and the repository are `libllmcpu`. Use this name in all new docs, comments, log prefixes, CLI help text, and identifiers.
+- **Repository:** `libnncpu`, at `ZacWalk/libnncpu`. Use `libnncpu` for checkout paths and repository links. The library target is `libllmcpu`, the C API is `llmcpu_*`, and the executable is `llmcpu`; do not rename those as part of documentation maintenance. [nncpu](https://github.com/ZacWalk/nncpu) is the Rust port; it is a separate repository.
 - **Executable:** one binary, `llmcpu.exe` (Debug: `llmcpu-d.exe`) on Windows; `llmcpu` / `llmcpu-d` on Linux. No second exe for tests, no second exe for tooling.
 - **Platforms:** Windows x64 (MSVC v143+) and Linux x64 (g++ 10+ / clang++ 12+, including WSL2). C++20, C17. Build system is CMake + Ninja on both.
 - **CPU baseline:** AVX2 + FMA. Do **not** use AVX-512 intrinsics or codegen. Detect AVX2/FMA at startup; refuse to run on older CPUs.

@@ -1,7 +1,7 @@
-# Run LLMs on your CPU
+# libnncpu — run LLMs on your CPU
 
-[![Linux](https://github.com/ZacWalk/libllmcpu/actions/workflows/linux.yml/badge.svg)](https://github.com/ZacWalk/libllmcpu/actions/workflows/linux.yml)
-[![Windows](https://github.com/ZacWalk/libllmcpu/actions/workflows/windows.yml/badge.svg)](https://github.com/ZacWalk/libllmcpu/actions/workflows/windows.yml)
+[![Linux](https://github.com/ZacWalk/libnncpu/actions/workflows/linux.yml/badge.svg)](https://github.com/ZacWalk/libnncpu/actions/workflows/linux.yml)
+[![Windows](https://github.com/ZacWalk/libnncpu/actions/workflows/windows.yml/badge.svg)](https://github.com/ZacWalk/libnncpu/actions/workflows/windows.yml)
 
 **llmcpu** runs large language models (LLMs), the AI models behind today's
 chatbots, on your computer's ordinary processor. It is a C library you can
@@ -11,7 +11,10 @@ download a model once, then chat with it, have it write code, translate text
 or search documents by meaning, all on your own PC. It works offline, and
 nothing you type leaves your machine.
 
-![llmcpu prompt demo, recorded under the former name nnc](ncc-prompt.gif)
+A Rust port, [nncpu](https://github.com/ZacWalk/nncpu), runs the same models
+with the same in-memory weight layouts, and its replies match this library's.
+
+![llmcpu prompt demo](ncc-prompt.gif)
 
 - **What you need:** a 64-bit Intel or AMD processor with AVX2 (most made
   since 2013), Windows or Linux, and enough free memory for the model: under
@@ -71,8 +74,8 @@ WSL).
 Windows (in PowerShell 7):
 
 ```powershell
-git clone https://github.com/ZacWalk/libllmcpu
-cd libllmcpu
+git clone https://github.com/ZacWalk/libnncpu
+cd libnncpu
 .\dd.ps1 build      # Release and Debug builds, into .\exe
 .\exe\llmcpu.exe    # offers to download a model, then chats
 ```
@@ -81,7 +84,7 @@ Linux or WSL:
 
 ```bash
 sudo apt-get install -y git cmake ninja-build g++ curl
-git clone https://github.com/ZacWalk/libllmcpu && cd libllmcpu
+git clone https://github.com/ZacWalk/libnncpu && cd libnncpu
 cmake --preset release && cmake --build --preset release
 ./exe/llmcpu        # offers to download a model, then chats
 ```
@@ -192,11 +195,11 @@ For looking inside models there are `--inspect-model`, `--inspect-all`,
 
 ### Adding it to your build
 
-With CMake, add llmcpu as a subdirectory. The app is not built when llmcpu is a
-subproject:
+With CMake, add the libnncpu checkout as a subdirectory. The app is not built
+when the library is a subproject:
 
 ```cmake
-add_subdirectory(path/to/libllmcpu)
+add_subdirectory(path/to/libnncpu)
 target_link_libraries(myapp PRIVATE llmcpu::llmcpu)
 ```
 
@@ -205,7 +208,7 @@ Or install it once and use `find_package`:
 ```powershell
 cmake --preset release
 cmake --build --preset release --target libllmcpu
-cmake --install build/Windows-release --prefix C:/path/to/libllmcpu-install   # build/Linux-release on Linux
+cmake --install build\Windows-release --prefix C:\path\to\libnncpu-install   # build/Linux-release on Linux
 ```
 
 ```cmake
