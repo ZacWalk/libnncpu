@@ -26,21 +26,18 @@ using llmcpu_gemv_bf16w_f32x_fn = void (*)(const void* W, const float* x, float*
 //   *y_out = sum_b bf16(scales[b]) * sum_{k in block b} qs[k] * x[k]
 // qs and x are length cols (cols % 32 == 0); scales is cols/32 BF16
 // values. cols is baked. Caller iterates over rows externally.
-using llmcpu_gemv_q8_0_1row_fn = void (*)(const void* qs, const float* x,
-                                          float* y_out, const uint16_t* scales);
+using llmcpu_gemv_q8_0_1row_fn = void (*)(const void* qs, const float* x, float* y_out, const uint16_t* scales);
 
 // Specialized single-row Q4 (llmcpu split 4-bit) dot:
 //   *y_out = sum_b bf16(scales[b]) * sum_{k in block b} nibble(qs)[k] * x[k]
 // qs is cols/2 bytes; scales is cols/32 BF16 values. The per-block bias
 // term is added by the caller. cols is baked.
-using llmcpu_gemv_q4_s_1row_fn = void (*)(const void* qs, const float* x,
-                                          float* y_out, const uint16_t* scales);
+using llmcpu_gemv_q4_s_1row_fn = void (*)(const void* qs, const float* x, float* y_out, const uint16_t* scales);
 
 // One quantised row against three tokens: *ys[t] gets exactly the bits the
 // matching 1-row kernel gives for xs[t], while each block's weights are
 // widened and scaled once rather than three times. Prefill's unit of work.
-using llmcpu_gemv_3tok_fn = void (*)(const void* qs, const float* const* xs,
-                                     float* const* ys, const uint16_t* scales);
+using llmcpu_gemv_3tok_fn = void (*)(const void* qs, const float* const* xs, float* const* ys, const uint16_t* scales);
 
 // ---- Kernel cache ------------------------------------------------------
 

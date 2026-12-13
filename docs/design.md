@@ -1,13 +1,15 @@
 # libnncpu — design
 
 This is the single source of truth for how llmcpu is put together. `README.md`
-is the front page (what it is, how to build, how to run) and `AGENTS.md`
-holds the house rules for making changes; both defer here for design detail.
+is the front page (what it is, how to build, how to run), `docs/llmcpu.md` the
+guide to using it, and `AGENTS.md` holds the house rules for making changes;
+all defer here for design detail.
 
 The repository is `libnncpu`. The implementation is named llmcpu throughout:
 the `libllmcpu` target, `src/libllmcpu`, the `llmcpu_*` API and the `llmcpu`
 executable. [nncpu](https://github.com/ZacWalk/nncpu) is a Rust port that keeps
-the same in-memory weight layouts.
+the same in-memory weight layouts. The repository's other library, mlp, the
+multilayer perceptron, has its own design document, [mlp.md](mlp.md).
 
 ---
 
@@ -993,7 +995,8 @@ decode is close to the memory system and the list is mostly about bytes:
 ## 10. Testing
 
 `tests.cpp` is one translation unit, no framework: plain `bool` functions in
-a static list, run by `llmcpu --test`, exit code = failure count.
+a static list, run by `llmcpu --test`, exit code = failure count. CTest runs
+it as `llmcpu-selftest`, with the temporary directory inside the build tree.
 
 Rules:
 

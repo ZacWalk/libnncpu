@@ -50,9 +50,8 @@ void llmcpu_moe_top_k(const float* p, int n, int k, int* idx, float* w);
 // `kv_stride` elements, F32 or (kv_bf16) BF16, with this KV head at offset
 // 0. `scores` is scratch for n_heads * n_keys floats; `part` receives
 // n_heads partials.
-void llmcpu_attn_block(const float* q, size_t q_stride, const void* K, const void* V, bool kv_bf16,
-                       size_t kv_stride, size_t n_keys, size_t head_dim, size_t n_heads, float scale,
-                       float* scores, float* part);
+void llmcpu_attn_block(const float* q, size_t q_stride, const void* K, const void* V, bool kv_bf16, size_t kv_stride,
+                       size_t n_keys, size_t head_dim, size_t n_heads, float scale, float* scores, float* part);
 
 // acc <- the merge of acc (earlier keys) and part (the next block).
 void llmcpu_attn_merge(float* acc, const float* part, size_t head_dim, size_t n_heads);
@@ -76,9 +75,8 @@ void llmcpu_rmsnorm_f32(float* y, const float* x, size_t n, float eps);
 // length-`dim` vectors. Equivalent to:
 //   for (g) { rmsnorm(y+g*dim, x+g*dim, dim); for (i) y[g*dim+i] *= gamma[i]; }
 // but the gamma vector stays hot in L1 across all groups.
-void llmcpu_rmsnorm_gamma_multi_f32(float* y, const float* x,
-                                    size_t n_groups, size_t dim,
-                                    const float* gamma, float eps);
+void llmcpu_rmsnorm_gamma_multi_f32(float* y, const float* x, size_t n_groups, size_t dim, const float* gamma,
+                                    float eps);
 
 // AVX2 / FMA dot product of two FP32 vectors. 4-accumulator unroll for
 // 8*4 = 32-element strides; tail handled scalarly. Intended for the
@@ -92,8 +90,7 @@ float llmcpu_dot_f32_simd(const float* a, const float* b, size_t n);
 // x and y are FP32. Routes to a JITted AVX2+FMA kernel cached by
 // (rows, cols) when cols is a multiple of 8 (vpmovzxwd + vpslld 16 +
 // vfmadd231ps); scalar fallback otherwise.
-void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y,
-                            uint32_t rows, uint32_t cols);
+void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y, uint32_t rows, uint32_t cols);
 
 // Streaming "BF16-weight gemv + argmax" — computes y[r] = sum_k bf16->f32(W[r,k])*x[k]
 // for all r in [0, rows) and returns argmax_r y[r] without ever materialising
@@ -109,8 +106,7 @@ void llmcpu_gemv_bf16w_f32x(const void* W, const float* x, float* y,
 // rows must be > 0 and a multiple of 4; cols must be > 0 and a multiple of 8.
 // Falls back to llmcpu_gemv_bf16w_f32x + scratch + scalar argmax when those
 // preconditions don't hold.
-int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x,
-                                  uint32_t rows, uint32_t cols);
+int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x, uint32_t rows, uint32_t cols);
 
 // Q8_0 split-layout gemv: y[r] = sum_b scales[r,b] * sum_{k in block b} qs[r,k]*x[k]
 // for r in [0, rows). qs is row-major int8 of size rows*cols; scales is
@@ -118,9 +114,8 @@ int llmcpu_gemv_bf16w_argmax_f32x(const void* W, const float* x,
 // of 32. Routes to a JIT 1-row kernel (cols baked) and parallelises the
 // row axis through the same worker pool as the BF16 path when rows is
 // large enough to amortise dispatch.
-void llmcpu_gemv_q8_0_f32x(const int8_t* qs, const uint16_t* scales,
-                           const float* x, float* y,
-                           uint32_t rows, uint32_t cols);
+void llmcpu_gemv_q8_0_f32x(const int8_t* qs, const uint16_t* scales, const float* x, float* y, uint32_t rows,
+                           uint32_t cols);
 
 // Q4 (llmcpu split 4-bit) gemv. Reconstruction is w = scale*q + bias with q
 // an unsigned nibble in [0, 15], so
@@ -135,10 +130,8 @@ void llmcpu_gemv_q8_0_f32x(const int8_t* qs, const uint16_t* scales,
 // because a block scale can be arbitrarily small — BF16 keeps FP32's
 // exponent range so it cannot flush to subnormal. cols must be a positive
 // multiple of 32.
-void llmcpu_gemv_q4_s_f32x(const uint8_t* qs, const uint16_t* scales,
-                           const uint16_t* biases, const float* x,
-                           const float* xsum, float* y,
-                           uint32_t rows, uint32_t cols);
+void llmcpu_gemv_q4_s_f32x(const uint8_t* qs, const uint16_t* scales, const uint16_t* biases, const float* x,
+                           const float* xsum, float* y, uint32_t rows, uint32_t cols);
 
 // out[b] = sum of x[b*32 .. b*32+31], for b in [0, n/32). n must be a
 // positive multiple of 32.
@@ -155,38 +148,30 @@ void llmcpu_block_sums_f32(const float* x, float* out, size_t n);
 // `X` holds n_batch vectors of `cols` floats at `x_stride` floats apart;
 // `Y` holds n_batch vectors of `rows` floats at `y_stride` floats apart.
 // n_batch == 1 is exactly the unbatched call.
-void llmcpu_gemv_bf16w_f32x_batch(const void* W, const float* X, size_t x_stride,
-                                  float* Y, size_t y_stride,
+void llmcpu_gemv_bf16w_f32x_batch(const void* W, const float* X, size_t x_stride, float* Y, size_t y_stride,
                                   uint32_t rows, uint32_t cols, uint32_t n_batch);
 
-void llmcpu_gemv_q8_0_f32x_batch(const int8_t* qs, const uint16_t* scales,
-                                 const float* X, size_t x_stride,
-                                 float* Y, size_t y_stride,
-                                 uint32_t rows, uint32_t cols, uint32_t n_batch);
+void llmcpu_gemv_q8_0_f32x_batch(const int8_t* qs, const uint16_t* scales, const float* X, size_t x_stride, float* Y,
+                                 size_t y_stride, uint32_t rows, uint32_t cols, uint32_t n_batch);
 
 // `XSUM` holds the per-32-block sums of each X vector (see
 // llmcpu_block_sums_f32), n_batch runs of cols/32 floats at xsum_stride apart.
-void llmcpu_gemv_q4_s_f32x_batch(const uint8_t* qs, const uint16_t* scales,
-                                 const uint16_t* biases,
-                                 const float* X, size_t x_stride,
-                                 const float* XSUM, size_t xsum_stride,
-                                 float* Y, size_t y_stride,
+void llmcpu_gemv_q4_s_f32x_batch(const uint8_t* qs, const uint16_t* scales, const uint16_t* biases, const float* X,
+                                 size_t x_stride, const float* XSUM, size_t xsum_stride, float* Y, size_t y_stride,
                                  uint32_t rows, uint32_t cols, uint32_t n_batch);
 
 // In-place quantize a row-major BF16 weight matrix [rows x cols] into the
 // Q8_0 split layout: writes `qs[rows*cols]` (int8) followed by
 // `scales[rows*(cols/32)]` (BF16). cols must be a positive multiple of 32.
 // Uses absmax-per-block scaling: scale = max(|w|)/127, q = round(w/scale).
-void llmcpu_quantize_bf16_to_q8_0(const uint16_t* W_bf16, int8_t* qs,
-                                  uint16_t* scales, size_t rows, size_t cols);
+void llmcpu_quantize_bf16_to_q8_0(const uint16_t* W_bf16, int8_t* qs, uint16_t* scales, size_t rows, size_t cols);
 
 // Same, from FP32 input, over a flat run of `n` elements (n must be a
 // positive multiple of 32). Because Q8_0 blocks are 32 wide and every
 // quantized weight matrix has `cols % 32 == 0`, a flat walk produces
 // exactly the row-major block order the split layout expects — so this
 // can be called incrementally on chunks of a larger matrix.
-void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs,
-                                 uint16_t* scales, size_t n);
+void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs, uint16_t* scales, size_t n);
 
 // Quantize a flat run of `n` FP32 weights (n a positive multiple of 32)
 // into the llmcpu split 4-bit layout: writes `qs[n/2]` packed nibbles plus
@@ -197,8 +182,7 @@ void llmcpu_quantize_f32_to_q8_0(const float* src, int8_t* qs,
 //
 // Nibble packing within a block: byte i holds element i in its low
 // nibble and element i+16 in its high nibble.
-void llmcpu_quantize_f32_to_q4_s(const float* src, uint8_t* qs,
-                                 uint16_t* scales, uint16_t* biases, size_t n);
+void llmcpu_quantize_f32_to_q4_s(const float* src, uint8_t* qs, uint16_t* scales, uint16_t* biases, size_t n);
 
 // Returns sum_i bf16_to_f32(a[i]) * b[i]. Used for the Q4 bias term.
 float llmcpu_dot_bf16_f32_simd(const uint16_t* a, const float* b, size_t n);
@@ -236,8 +220,7 @@ uint32_t llmcpu_quant_block_elems(uint32_t ggml_type);
 // code: 0=F32, 1=F16, 30=BF16, 2=Q4_0, 3=Q4_1, 6=Q5_0, 7=Q5_1, 8=Q8_0,
 // 12=Q4_K, 13=Q5_K, 14=Q6_K. Returns false (and leaves dst untouched) for
 // other types.
-bool llmcpu_dequantize_to_f32(uint32_t ggml_type, const void* blocks,
-                              float* dst, size_t n_elements);
+bool llmcpu_dequantize_to_f32(uint32_t ggml_type, const void* blocks, float* dst, size_t n_elements);
 
 // Fused SwiGLU activation used by Gemma / Llama MLPs:
 //   y[i] = silu(gate[i]) * up[i]   where silu(x) = x * sigmoid(x).
@@ -265,8 +248,8 @@ void llmcpu_conv1d_silu_f32(float* y, const float* x, const float* w, size_t n_t
 //   S = decay * S;   S += beta * (v - S k) k^T;   o = S q
 // `decay` = exp(g) lies in (0, 1] and `beta` in (0, 1). Each row is read,
 // updated and read again while it is in L1.
-void llmcpu_delta_rule_f32(float* S, const float* q, const float* k, const float* v, float decay, float beta,
-                           float* o, size_t d_k, size_t d_v);
+void llmcpu_delta_rule_f32(float* S, const float* q, const float* k, const float* v, float decay, float beta, float* o,
+                           size_t d_k, size_t d_v);
 
 // SIMD elementwise add: y[i] += b[i] for i in [0, n).
 void llmcpu_add_inplace_f32(float* y, const float* b, size_t n);
@@ -303,8 +286,7 @@ enum llmcpu_rope_mode
 	LLMCPU_ROPE_NORM = 1,
 };
 
-void llmcpu_rope_f32(float* x, uint32_t n_heads, uint32_t head_dim,
-                     uint32_t n_rot, float pos, float freq_base,
+void llmcpu_rope_f32(float* x, uint32_t n_heads, uint32_t head_dim, uint32_t n_rot, float pos, float freq_base,
                      llmcpu_rope_mode mode = LLMCPU_ROPE_NEOX, const float* freq_factors = nullptr);
 
 // Logit soft-cap (Gemma final-layer & some attention-layer outputs):
@@ -315,16 +297,14 @@ void llmcpu_softcap_f32(float* y, const float* x, size_t n, float cap);
 // Look up one row of a BF16 embedding table and convert it to FP32:
 //   y[i] = bf16_to_f32(table[token_id * n_embd + i]) * scale
 // for i in [0, n_embd). `scale` is typically sqrt(n_embd) for Gemma.
-void llmcpu_embed_row_bf16(float* y, const void* table, int token_id,
-                           size_t n_embd, float scale);
+void llmcpu_embed_row_bf16(float* y, const void* table, int token_id, size_t n_embd, float scale);
 
 // Same, from a Q8_0 split-layout table: qs is row-major int8 of size
 // rows*n_embd, scales is row-major BF16 of size rows*(n_embd/32).
 // n_embd must be a positive multiple of 32.
-void llmcpu_embed_row_q8_0(float* y, const int8_t* qs, const uint16_t* scales,
-                           int token_id, size_t n_embd, float scale);
+void llmcpu_embed_row_q8_0(float* y, const int8_t* qs, const uint16_t* scales, int token_id, size_t n_embd,
+                           float scale);
 
 // Same, from a Q4 split-layout table (BF16 scales/biases).
-void llmcpu_embed_row_q4_s(float* y, const uint8_t* qs, const uint16_t* scales,
-                           const uint16_t* biases, int token_id,
+void llmcpu_embed_row_q4_s(float* y, const uint8_t* qs, const uint16_t* scales, const uint16_t* biases, int token_id,
                            size_t n_embd, float scale);

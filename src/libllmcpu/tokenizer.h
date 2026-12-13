@@ -32,9 +32,9 @@ enum vocab_token_type : int32_t
 
 enum class vocab_kind
 {
-	spm, // "llama": SentencePiece scores
+	spm,  // "llama": SentencePiece scores
 	gpt2, // byte-level BPE
-	bpe, // ▁-for-space BPE by merge rank
+	bpe,  // ▁-for-space BPE by merge rank
 };
 
 // How a byte-level BPE vocabulary cuts text before merging
@@ -43,15 +43,15 @@ enum class vocab_kind
 enum class vocab_pre
 {
 	llama3, // "llama-bpe" and anything unrecognised: up to three digits per piece
-	qwen2, // "qwen2": one digit per piece
+	qwen2,  // "qwen2": one digit per piece
 	qwen35, // "qwen35": one digit per piece, and combining marks count as letters
 };
 
 // Which turn format llmcpu_session_chat() writes.
 enum class chat_format
 {
-	none, // unknown: user text goes in as it is
-	gemma, // <start_of_turn>user\n...<end_of_turn>\n<start_of_turn>model\n
+	none,   // unknown: user text goes in as it is
+	gemma,  // <start_of_turn>user\n...<end_of_turn>\n<start_of_turn>model\n
 	gemma4, // <|turn>user\n...<turn|>\n<|turn>model\n<|channel>thought\n<channel|>
 	llama3, // <|start_header_id|>user<|end_header_id|>\n\n...<|eot_id|>
 	chatml, // <|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n (Qwen)
@@ -65,7 +65,7 @@ struct model_vocab
 
 	std::vector<std::string> tokens; // as the file spells them ("▁Paris", "<0x0A>")
 	std::vector<float> scores;
-	std::vector<int32_t> types; // vocab_token_type per token (may be empty)
+	std::vector<int32_t> types;      // vocab_token_type per token (may be empty)
 	std::vector<std::string> pieces; // the bytes each token renders to
 
 	std::unordered_map<std::string, int> token_to_id;
@@ -87,12 +87,12 @@ struct model_vocab
 	uint32_t user_defined_at[257] = {};
 
 	chat_format chat = chat_format::none;
-	int tok_turn_start = -1; // <start_of_turn> | <|turn> | <|start_header_id|> | <|im_start|>
-	int tok_turn_end = -1; // <end_of_turn> | <turn|> | <|eot_id|> | <|im_end|>
-	int tok_header_end = -1; // <|end_header_id|> (llama3)
-	int tok_newline = -1; // "\n" (gemma)
+	int tok_turn_start = -1;    // <start_of_turn> | <|turn> | <|start_header_id|> | <|im_start|>
+	int tok_turn_end = -1;      // <end_of_turn> | <turn|> | <|eot_id|> | <|im_end|>
+	int tok_header_end = -1;    // <|end_header_id|> (llama3)
+	int tok_newline = -1;       // "\n" (gemma)
 	int tok_channel_start = -1; // <|channel> (gemma4): opens the thought channel
-	int tok_channel_end = -1; // <channel|>
+	int tok_channel_end = -1;   // <channel|>
 	// The file's chat template opens each reply with an empty thought
 	// channel (Gemma 4 26B/31B with thinking off; E2B/E4B do not).
 	bool empty_thought = false;

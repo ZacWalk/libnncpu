@@ -70,7 +70,8 @@ namespace
 		const std::string d = lower(drafter), target = lower(model);
 		if (d.rfind("mtp-", 0) != 0 || !iequals_suffix(d, ".gguf") || d.size() <= 9) return false;
 		std::string stem = d.substr(4, d.size() - 4 - 5);
-		for (size_t dash; (dash = stem.find_last_of('-')) != std::string::npos && is_quant_label(stem.substr(dash + 1));)
+		for (size_t dash;
+		     (dash = stem.find_last_of('-')) != std::string::npos && is_quant_label(stem.substr(dash + 1));)
 			stem.resize(dash);
 		if (stem.empty() || target.size() <= stem.size() || target.compare(0, stem.size(), stem) != 0) return false;
 		const char after = target[stem.size()];
@@ -122,7 +123,8 @@ namespace
 			char* end = nullptr;
 			const long v = std::strtol(s.c_str(), &end, 10);
 			if (*end == '\0' && v >= 1 && v <= count) return static_cast<int>(v);
-			std::fprintf(stderr, "Please type a number from 1 to %d%s.\n", count, *letters ? ", or a letter shown" : "");
+			std::fprintf(stderr, "Please type a number from 1 to %d%s.\n", count,
+			             *letters ? ", or a letter shown" : "");
 		}
 	}
 
@@ -161,7 +163,7 @@ namespace
 	std::string download_model(const catalog_entry& e, const bool yes)
 	{
 		const std::string dir = download_dir();
-		const std::string path = path_u8(u8_path(dir) / e.file);
+		std::string path = path_u8(u8_path(dir) / e.file); // not const, so it can be moved out
 		if (file_size(path) == e.bytes) return path;
 
 		if (!yes)
@@ -171,8 +173,8 @@ namespace
 				ui_error("%s is not downloaded; run llmcpu --download %s, or add --yes", e.name, e.name);
 				return {};
 			}
-			const std::string q = "Download " + std::string(e.file) + " (" + format_bytes(e.bytes) + ") to "
-				+ tidy_path(path_u8(fs::absolute(u8_path(dir)))) + "?";
+			const std::string q = "Download " + std::string(e.file) + " (" + format_bytes(e.bytes) + ") to " +
+			                      tidy_path(path_u8(fs::absolute(u8_path(dir)))) + "?";
 			if (!ui_confirm(q.c_str(), true)) return {};
 		}
 
@@ -199,10 +201,8 @@ namespace
 			if (!ok)
 			{
 				bar.finish("stopped");
-				if (error == "cancelled")
-					ui_info("Download stopped. Run the same command again to resume it.");
-				else
-					ui_error("%s. Run the same command again to resume.", error.c_str());
+				if (error == "cancelled") ui_info("Download stopped. Run the same command again to resume it.");
+				else ui_error("%s. Run the same command again to resume.", error.c_str());
 				return {};
 			}
 			bar.finish("done");
@@ -383,8 +383,7 @@ int run_list_models()
 		ui_info("No models found in ./models, ~/.lmstudio/models or ~/models. Run llmcpu --download to fetch one.");
 		return 1;
 	}
-	for (const std::string& m : models)
-		std::printf("%8s  %s\n", format_bytes(file_size(m)).c_str(), m.c_str());
+	for (const std::string& m : models) std::printf("%8s  %s\n", format_bytes(file_size(m)).c_str(), m.c_str());
 	return 0;
 }
 

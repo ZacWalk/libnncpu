@@ -30,8 +30,8 @@ enum class model_arch
 	gemma3,
 	gemma4,
 	llama,
-	qwen2, // Qwen2, Qwen2.5: Llama layers with Q/K/V biases
-	qwen3, // Qwen3: Llama layers with per-head Q/K norms
+	qwen2,  // Qwen2, Qwen2.5: Llama layers with Q/K/V biases
+	qwen3,  // Qwen3: Llama layers with per-head Q/K norms
 	qwen35, // Qwen3.5, 3.6, 3.8 ("qwen35"): Gated DeltaNet layers, gated attention every fourth layer
 };
 
@@ -48,63 +48,63 @@ enum class model_pooling
 struct model_layer
 {
 	// Pre-norms (RMSNorm gamma, F32 vectors).
-	llmcpu_tensor* attn_norm = nullptr; // [n_embd]
-	llmcpu_tensor* ffn_norm = nullptr; // [n_embd]
+	llmcpu_tensor* attn_norm = nullptr;           // [n_embd]
+	llmcpu_tensor* ffn_norm = nullptr;            // [n_embd]
 	llmcpu_tensor* post_attention_norm = nullptr; // [n_embd]
-	llmcpu_tensor* post_ffw_norm = nullptr; // [n_embd]
-	llmcpu_tensor* post_norm = nullptr; // [n_embd]
-	llmcpu_tensor* attn_q_norm = nullptr; // [head_dim]
-	llmcpu_tensor* attn_k_norm = nullptr; // [head_dim]
+	llmcpu_tensor* post_ffw_norm = nullptr;       // [n_embd]
+	llmcpu_tensor* post_norm = nullptr;           // [n_embd]
+	llmcpu_tensor* attn_q_norm = nullptr;         // [head_dim]
+	llmcpu_tensor* attn_k_norm = nullptr;         // [head_dim]
 
 	// Attention projections.
-	llmcpu_tensor* attn_q = nullptr; // [n_embd, n_head*head_dim]; [q | gate] per head when attn_gated
-	llmcpu_tensor* attn_k = nullptr; // [n_embd, n_head_kv*head_dim]
-	llmcpu_tensor* attn_v = nullptr; // [n_embd, n_head_kv*head_dim]; absent = V is K
+	llmcpu_tensor* attn_q = nullptr;      // [n_embd, n_head*head_dim]; [q | gate] per head when attn_gated
+	llmcpu_tensor* attn_k = nullptr;      // [n_embd, n_head_kv*head_dim]
+	llmcpu_tensor* attn_v = nullptr;      // [n_embd, n_head_kv*head_dim]; absent = V is K
 	llmcpu_tensor* attn_output = nullptr; // [n_head*head_dim, n_embd]
-	llmcpu_tensor* attn_q_b = nullptr; // [n_head*head_dim] projection biases (Qwen2)
-	llmcpu_tensor* attn_k_b = nullptr; // [n_head_kv*head_dim]
-	llmcpu_tensor* attn_v_b = nullptr; // [n_head_kv*head_dim]
+	llmcpu_tensor* attn_q_b = nullptr;    // [n_head*head_dim] projection biases (Qwen2)
+	llmcpu_tensor* attn_k_b = nullptr;    // [n_head_kv*head_dim]
+	llmcpu_tensor* attn_v_b = nullptr;    // [n_head_kv*head_dim]
 
 	// Gated DeltaNet (Qwen3.5's linear-attention layers), in place of
 	// attention. q, k and v come from one projection, through a short causal
 	// convolution; a decaying delta rule writes v into a per-head matrix
 	// along k, and q reads it back. Shapes are in model_hparams (ssm_*).
-	llmcpu_tensor* ssm_qkv = nullptr; // attn_qkv [n_embd, 2*n_k*d_k + n_v*d_v]
-	llmcpu_tensor* ssm_gate = nullptr; // attn_gate [n_embd, n_v*d_v]: the output gate z
-	llmcpu_tensor* ssm_alpha = nullptr; // [n_embd, n_v] (F32): the decay's input
-	llmcpu_tensor* ssm_beta = nullptr; // [n_embd, n_v] (F32): the write strength's input
-	llmcpu_tensor* ssm_conv1d = nullptr; // [d_conv, 2*n_k*d_k + n_v*d_v] (F32)
-	llmcpu_tensor* ssm_dt = nullptr; // [n_v] decay bias
-	llmcpu_tensor* ssm_a = nullptr; // [n_v] -exp(A_log): the decay rate
-	llmcpu_tensor* ssm_norm = nullptr; // [d_v] output norm gamma
-	llmcpu_tensor* ssm_out = nullptr; // [n_v*d_v, n_embd]
+	llmcpu_tensor* ssm_qkv = nullptr;     // attn_qkv [n_embd, 2*n_k*d_k + n_v*d_v]
+	llmcpu_tensor* ssm_gate = nullptr;    // attn_gate [n_embd, n_v*d_v]: the output gate z
+	llmcpu_tensor* ssm_alpha = nullptr;   // [n_embd, n_v] (F32): the decay's input
+	llmcpu_tensor* ssm_beta = nullptr;    // [n_embd, n_v] (F32): the write strength's input
+	llmcpu_tensor* ssm_conv1d = nullptr;  // [d_conv, 2*n_k*d_k + n_v*d_v] (F32)
+	llmcpu_tensor* ssm_dt = nullptr;      // [n_v] decay bias
+	llmcpu_tensor* ssm_a = nullptr;       // [n_v] -exp(A_log): the decay rate
+	llmcpu_tensor* ssm_norm = nullptr;    // [d_v] output norm gamma
+	llmcpu_tensor* ssm_out = nullptr;     // [n_v*d_v, n_embd]
 	const float* ssm_conv_taps = nullptr; // ssm_conv1d transposed: [d_conv][conv channels]
 
 	// MLP projections.
 	llmcpu_tensor* ffn_gate = nullptr; // [n_embd, n_ff]
-	llmcpu_tensor* ffn_up = nullptr; // [n_embd, n_ff]
+	llmcpu_tensor* ffn_up = nullptr;   // [n_embd, n_ff]
 	llmcpu_tensor* ffn_down = nullptr; // [n_ff, n_embd]
 
 	// Per-layer-input embedding gate (Gemma 4 PLE).
-	llmcpu_tensor* inp_gate = nullptr; // [n_embd, ple_dim]
-	llmcpu_tensor* proj = nullptr; // [ple_dim, n_embd]
+	llmcpu_tensor* inp_gate = nullptr;           // [n_embd, ple_dim]
+	llmcpu_tensor* proj = nullptr;               // [ple_dim, n_embd]
 	llmcpu_tensor* layer_output_scale = nullptr; // [1]
 
 	// Mixture of experts (Gemma 4 26B A4B): beside the dense MLP above, a
 	// router picks n_expert_used of n_expert small gated MLPs per token.
 	// Expert weights are stacked [cols, rows, n_expert] and stored as one
 	// split-layout matrix per expert, back to back (see expert_matrix).
-	llmcpu_tensor* ffn_gate_inp = nullptr; // [n_embd, n_expert] router (F32)
-	llmcpu_tensor* ffn_gate_inp_scale = nullptr; // [n_embd] router input scale
-	llmcpu_tensor* ffn_gate_up_exps = nullptr; // [n_embd, 2*n_ff_exp, n_expert]: gate rows, then up rows
-	llmcpu_tensor* ffn_gate_exps = nullptr; // [n_embd, n_ff_exp, n_expert] when gate and up are separate
-	llmcpu_tensor* ffn_up_exps = nullptr; // [n_embd, n_ff_exp, n_expert]
-	llmcpu_tensor* ffn_down_exps = nullptr; // [n_ff_exp, n_embd, n_expert]
+	llmcpu_tensor* ffn_gate_inp = nullptr;        // [n_embd, n_expert] router (F32)
+	llmcpu_tensor* ffn_gate_inp_scale = nullptr;  // [n_embd] router input scale
+	llmcpu_tensor* ffn_gate_up_exps = nullptr;    // [n_embd, 2*n_ff_exp, n_expert]: gate rows, then up rows
+	llmcpu_tensor* ffn_gate_exps = nullptr;       // [n_embd, n_ff_exp, n_expert] when gate and up are separate
+	llmcpu_tensor* ffn_up_exps = nullptr;         // [n_embd, n_ff_exp, n_expert]
+	llmcpu_tensor* ffn_down_exps = nullptr;       // [n_ff_exp, n_embd, n_expert]
 	llmcpu_tensor* ffn_down_exps_scale = nullptr; // [n_expert] per-expert output scale; optional
-	llmcpu_tensor* pre_ffw_norm_2 = nullptr; // [n_embd] expert input norm
-	llmcpu_tensor* post_ffw_norm_1 = nullptr; // [n_embd] dense MLP output norm
-	llmcpu_tensor* post_ffw_norm_2 = nullptr; // [n_embd] expert output norm
-	int n_ff_exp = 0; // 0: no experts in this layer
+	llmcpu_tensor* pre_ffw_norm_2 = nullptr;      // [n_embd] expert input norm
+	llmcpu_tensor* post_ffw_norm_1 = nullptr;     // [n_embd] dense MLP output norm
+	llmcpu_tensor* post_ffw_norm_2 = nullptr;     // [n_embd] expert output norm
+	int n_ff_exp = 0;                             // 0: no experts in this layer
 
 	// Per-layer shapes, resolved once at load.
 	int n_ff = 0;
@@ -112,8 +112,8 @@ struct model_layer
 	int n_head = 0;
 	int n_head_kv = 0;
 	int n_rot = 0;
-	int kv_layer = 0; // the layer whose K/V cache this layer reads: itself unless shared; -1 for none
-	int rs_index = -1; // a Gated DeltaNet layer's slot in the recurrent state; -1 for attention layers
+	int kv_layer = 0;        // the layer whose K/V cache this layer reads: itself unless shared; -1 for none
+	int rs_index = -1;       // a Gated DeltaNet layer's slot in the recurrent state; -1 for attention layers
 	bool attn_gated = false; // Qwen3.5: attention output * sigmoid(gate), gate from attn_q
 	bool sliding_window = false;
 	// RoPE frequency divisors for this layer (n_rot/2 floats), or null.
@@ -141,14 +141,14 @@ struct model_hparams
 	float rms_eps = 0;
 	int sliding_window = 0;
 	int shared_kv_layers = 0; // trailing layers that reuse an earlier layer's KV
-	int n_layer_kv = 0; // layers [0, n_layer_kv) own a KV cache
-	int ple_dim = 0; // embedding_length_per_layer_input (Gemma 4)
-	int n_expert = 0; // experts per MoE layer (0: dense model)
-	int n_expert_used = 0; // experts the router picks per token
+	int n_layer_kv = 0;       // layers [0, n_layer_kv) own a KV cache
+	int ple_dim = 0;          // embedding_length_per_layer_input (Gemma 4)
+	int n_expert = 0;         // experts per MoE layer (0: dense model)
+	int n_expert_used = 0;    // experts the router picks per token
 	float final_logit_softcap = 0;
 	float attention_scale = 1.0f;
 	float embd_scale = 1.0f; // sqrt(n_embd) for Gemma, 1 for Llama and Qwen
-	int file_type = 0; // raw GGUF general.file_type
+	int file_type = 0;       // raw GGUF general.file_type
 
 	// Gated DeltaNet (qwen35): the causal convolution's width, the q/k heads
 	// and their size, the value heads and their size, and how many layers
@@ -181,18 +181,18 @@ struct llmcpu_model
 
 	std::string path;
 	std::string name; // general.name, else the file name
-	gguf_file gguf; // owns the mapping
+	gguf_file gguf;   // owns the mapping
 	model_hparams hparams;
 	model_vocab vocab;
 
 	// Top-level weights.
-	llmcpu_tensor* token_embd = nullptr; // [n_embd, n_vocab]
+	llmcpu_tensor* token_embd = nullptr;           // [n_embd, n_vocab]
 	llmcpu_tensor* per_layer_token_embd = nullptr; // [ple_dim*n_layer, n_vocab]
 	llmcpu_tensor* per_layer_model_proj = nullptr; // [n_embd, ple_dim*n_layer]
-	llmcpu_tensor* per_layer_proj_norm = nullptr; // [ple_dim] (F32)
-	llmcpu_tensor* output_norm = nullptr; // [n_embd] (F32)
-	llmcpu_tensor* output = nullptr; // [n_embd, n_vocab]; absent = tied to token_embd
-	llmcpu_tensor* rope_freqs = nullptr; // [rope_dim/2] (F32)
+	llmcpu_tensor* per_layer_proj_norm = nullptr;  // [ple_dim] (F32)
+	llmcpu_tensor* output_norm = nullptr;          // [n_embd] (F32)
+	llmcpu_tensor* output = nullptr;               // [n_embd, n_vocab]; absent = tied to token_embd
+	llmcpu_tensor* rope_freqs = nullptr;           // [rope_dim/2] (F32)
 
 	// Embedding models: linear maps applied in order to the pooled hidden
 	// state (EmbeddingGemma: dense_2 then dense_3; EmbeddingGemma 2: its
@@ -201,7 +201,7 @@ struct llmcpu_model
 
 	// MTP drafters: [target embedding | target hidden] -> n_embd at the
 	// input, and n_embd -> the next step's hidden at the output.
-	llmcpu_tensor* nextn_pre = nullptr; // [2 * n_embd_target, n_embd]
+	llmcpu_tensor* nextn_pre = nullptr;  // [2 * n_embd_target, n_embd]
 	llmcpu_tensor* nextn_post = nullptr; // [n_embd, n_embd_target]
 
 	std::vector<model_layer> layers;
@@ -220,8 +220,8 @@ struct llmcpu_model
 
 // Load a model. On failure records the reason with llmcpu_fail() and returns
 // false; `out` is then left for its destructor to clean up.
-bool model_load(const std::string& path, llmcpu_model& out, llmcpu_weight_format fmt,
-                llmcpu_progress_callback progress, void* progress_user);
+bool model_load(const std::string& path, llmcpu_model& out, llmcpu_weight_format fmt, llmcpu_progress_callback progress,
+                void* progress_user);
 
 // Keys per attention block. Blocks are aligned to absolute positions, so a
 // query's result does not depend on how its work is shared out, and a
@@ -251,14 +251,14 @@ struct model_kv_buffer
 // has evaluated.
 struct model_kv_cache
 {
-	int n_ctx = 0; // max positions
+	int n_ctx = 0;   // max positions
 	int cur_pos = 0; // next slot to fill
 	std::vector<int> kv_dim_per_layer;
 	std::vector<int> kv_buf; // [n_layer] the buffer in bufs each layer uses
 	std::vector<model_kv_buffer> bufs;
-	bool kv_bf16 = true; // element type of every buffer
-	int kv_written = 0; // the highest position written since position 0, plus one
-	int max_rewind = 0; // how far below kv_written cur_pos may go back; INT_MAX without rings
+	bool kv_bf16 = true;              // element type of every buffer
+	int kv_written = 0;               // the highest position written since position 0, plus one
+	int max_rewind = 0;               // how far below kv_written cur_pos may go back; INT_MAX without rings
 	model_kv_cache* kv_ext = nullptr; // MTP drafter: the target's cache
 
 	// Recurrent state of the Gated DeltaNet layers (Qwen3.5), in slot
@@ -268,61 +268,61 @@ struct model_kv_cache
 	// describes exactly cur_pos tokens: model_forward() at position 0 clears
 	// it, and going back means model_state_restore().
 	std::vector<float> conv_state; // [n_layer_rs][d_conv - 1][conv_dim]
-	std::vector<float> ssm_state; // [n_layer_rs][n_v][d_v][d_k]
+	std::vector<float> ssm_state;  // [n_layer_rs][n_v][d_v][d_k]
 	std::vector<float> conv_saved; // model_state_save()'s copies
 	std::vector<float> ssm_saved;
 	int saved_pos = -1; // cur_pos when they were saved; -1: nothing saved
 
 	// Forward-pass scratch, sized once in model_kv_init to the maxima
 	// across all layers and n_batch tokens. Nothing is allocated per token.
-	std::vector<float> sx; // [n_batch, n_embd]  residual stream / final hidden
-	std::vector<float> snormed; // [n_batch, n_embd]
-	std::vector<float> sq; // [n_batch, max_q_dim]
-	std::vector<float> sk_cur; // [n_batch, max_kv_dim]
-	std::vector<float> sv_cur; // [n_batch, max_kv_dim]
-	std::vector<float> sattn; // [n_batch, max_q_dim]
-	std::vector<float> sgate; // [n_batch, max_ff]
-	std::vector<float> sup; // [n_batch, max_ff]
-	std::vector<float> sscores; // n_attn_slots x attn_slot: block scores, then two partials
+	std::vector<float> sx;         // [n_batch, n_embd]  residual stream / final hidden
+	std::vector<float> snormed;    // [n_batch, n_embd]
+	std::vector<float> sq;         // [n_batch, max_q_dim]
+	std::vector<float> sk_cur;     // [n_batch, max_kv_dim]
+	std::vector<float> sv_cur;     // [n_batch, max_kv_dim]
+	std::vector<float> sattn;      // [n_batch, max_q_dim]
+	std::vector<float> sgate;      // [n_batch, max_ff]
+	std::vector<float> sup;        // [n_batch, max_ff]
+	std::vector<float> sscores;    // n_attn_slots x attn_slot: block scores, then two partials
 	std::vector<float> sattn_part; // [n_head_max * n_blocks * LLMCPU_ATTN_PART(head_dim)]  decode's per-block partials
-	std::vector<float> sple_gate; // [n_batch, ple_dim]
+	std::vector<float> sple_gate;  // [n_batch, ple_dim]
 	std::vector<float> sple_contrib; // [n_batch, n_embd]
-	std::vector<float> sple_inputs; // [n_batch, ple_dim * n_layer]
-	std::vector<float> sple_proj; // [n_batch, ple_dim * n_layer]; empty without per_layer_token_embd
-	std::vector<float> sxsum; // [n_batch, max_cols/32]  Q4 per-block sums of x
-	std::vector<float> sq_gate; // [n_batch, 2 * max_q_dim]  gated attention: [q | gate] per head, as projected
-	std::vector<float> sattn_gate; // [n_batch, max_q_dim]  ...and its gate half
+	std::vector<float> sple_inputs;  // [n_batch, ple_dim * n_layer]
+	std::vector<float> sple_proj;    // [n_batch, ple_dim * n_layer]; empty without per_layer_token_embd
+	std::vector<float> sxsum;        // [n_batch, max_cols/32]  Q4 per-block sums of x
+	std::vector<float> sq_gate;      // [n_batch, 2 * max_q_dim]  gated attention: [q | gate] per head, as projected
+	std::vector<float> sattn_gate;   // [n_batch, max_q_dim]  ...and its gate half
 
 	// Gated DeltaNet scratch; empty for other models.
 	std::vector<float> sdn_conv; // [d_conv - 1 + n_batch, conv_dim]  convolution input: history, then the batch
-	std::vector<float> sdn_qkv; // [n_batch, conv_dim]  convolution output: q | k | v per token
-	std::vector<float> sdn_z; // [n_batch, n_v * d_v]  output gate
-	std::vector<float> sdn_gb; // [n_batch, 2 * n_v]  each head's decay, then its write strength
-	std::vector<float> sdn_out; // [n_batch, n_v * d_v]
+	std::vector<float> sdn_qkv;  // [n_batch, conv_dim]  convolution output: q | k | v per token
+	std::vector<float> sdn_z;    // [n_batch, n_v * d_v]  output gate
+	std::vector<float> sdn_gb;   // [n_batch, 2 * n_v]  each head's decay, then its write strength
+	std::vector<float> sdn_out;  // [n_batch, n_v * d_v]
 
 	// Mixture-of-experts scratch; empty for dense models.
-	std::vector<float> smoe_in; // [n_batch, n_embd]  expert input (pre_ffw_norm_2)
-	std::vector<float> smoe_out; // [n_batch, n_embd]  weighted sum of expert outputs
-	std::vector<float> smoe_rows; // [n_batch, n_embd]  inputs gathered for one expert
-	std::vector<float> smoe_down; // [n_batch, n_embd]  one expert's outputs
+	std::vector<float> smoe_in;      // [n_batch, n_embd]  expert input (pre_ffw_norm_2)
+	std::vector<float> smoe_out;     // [n_batch, n_embd]  weighted sum of expert outputs
+	std::vector<float> smoe_rows;    // [n_batch, n_embd]  inputs gathered for one expert
+	std::vector<float> smoe_down;    // [n_batch, n_embd]  one expert's outputs
 	std::vector<float> smoe_gate_up; // [n_batch, 2 * max_ff_exp]
-	std::vector<float> smoe_router; // [n_embd]  router input of one token
-	std::vector<float> smoe_probs; // [n_expert]
-	std::vector<float> smoe_weight; // [n_batch, n_expert_used]
-	std::vector<int> smoe_expert; // [n_batch, n_expert_used]  chosen experts
-	std::vector<int> smoe_pairs; // [n_batch]  the (token, slot) pairs that chose one expert
+	std::vector<float> smoe_router;  // [n_embd]  router input of one token
+	std::vector<float> smoe_probs;   // [n_expert]
+	std::vector<float> smoe_weight;  // [n_batch, n_expert_used]
+	std::vector<int> smoe_expert;    // [n_batch, n_expert_used]  chosen experts
+	std::vector<int> smoe_pairs;     // [n_batch]  the (token, slot) pairs that chose one expert
 
 	// MTP drafter scratch; empty for other models.
-	std::vector<float> sdraft_in; // [2 * n_embd_target]  [target embedding | hidden]
+	std::vector<float> sdraft_in;     // [2 * n_embd_target]  [target embedding | hidden]
 	std::vector<float> sdraft_logits; // [n_vocab]
 
-	int n_batch = 1; // most tokens one model_forward call may take
-	int n_head_max = 1; // query heads in the widest layer
-	int n_attn_slots = 1; // scores slots: how many chunks of attention work run at once
-	size_t attn_slot = 0; // floats per slot
+	int n_batch = 1;       // most tokens one model_forward call may take
+	int n_head_max = 1;    // query heads in the widest layer
+	int n_attn_slots = 1;  // scores slots: how many chunks of attention work run at once
+	size_t attn_slot = 0;  // floats per slot
 	int attn_part_max = 0; // the most n_head * LLMCPU_ATTN_PART(head_dim) of any layer
 	int n_attn_blocks = 0; // the most blocks one query's keys span
-	size_t bytes = 0; // K/V storage, and the recurrent state
+	size_t bytes = 0;      // K/V storage, and the recurrent state
 };
 
 // Tokens per prefill batch. Large enough to amortise a weight pass over

@@ -14,12 +14,16 @@ namespace
 	// A progress bar has drawn a line that does not end in a newline yet.
 	bool g_bar_open = false;
 
-	bool color() { return platform_color() && platform_stderr_is_terminal(); }
+	bool color()
+	{
+		return platform_color() && platform_stderr_is_terminal();
+	}
 
 	int64_t now_us()
 	{
 		return std::chrono::duration_cast<std::chrono::microseconds>(
-			std::chrono::steady_clock::now().time_since_epoch()).count();
+				   std::chrono::steady_clock::now().time_since_epoch())
+		    .count();
 	}
 
 	void vline(const char* prefix, const char* fmt, va_list args)
@@ -60,16 +64,28 @@ std::string format_duration(const double seconds)
 std::string tidy_path(const std::string& path)
 {
 	const std::string home = platform_home_dir();
-	if (!home.empty() && path.size() > home.size() && path.compare(0, home.size(), home) == 0
-		&& (path[home.size()] == '/' || path[home.size()] == '\\'))
+	if (!home.empty() && path.size() > home.size() && path.compare(0, home.size(), home) == 0 &&
+	    (path[home.size()] == '/' || path[home.size()] == '\\'))
 		return "~" + path.substr(home.size());
 	return path;
 }
 
-const char* ui_dim() { return color() ? "\x1b[2m" : ""; }
-const char* ui_bold() { return color() ? "\x1b[1m" : ""; }
-const char* ui_red() { return color() ? "\x1b[31m" : ""; }
-const char* ui_reset() { return color() ? "\x1b[0m" : ""; }
+const char* ui_dim()
+{
+	return color() ? "\x1b[2m" : "";
+}
+const char* ui_bold()
+{
+	return color() ? "\x1b[1m" : "";
+}
+const char* ui_red()
+{
+	return color() ? "\x1b[31m" : "";
+}
+const char* ui_reset()
+{
+	return color() ? "\x1b[0m" : "";
+}
 
 void ui_info(const char* fmt, ...)
 {
@@ -105,8 +121,7 @@ bool ui_confirm(const char* question, const bool fallback)
 	return fallback;
 }
 
-progress_bar::progress_bar(std::string label)
-	: label_(std::move(label)), live_(platform_stderr_is_terminal())
+progress_bar::progress_bar(std::string label) : label_(std::move(label)), live_(platform_stderr_is_terminal())
 {
 }
 

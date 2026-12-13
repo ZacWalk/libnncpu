@@ -1,7 +1,11 @@
 build/
-intermediate/
 exe/
-models/
+/tmp/
 .vs/
 /.vscode/
-/.dd/state/
+CMakeUserPresets.json
+__pycache__/
+
+# Model files llmcpu downloads, and the Fashion-MNIST CSVs tools/fetch_fashion_mnist.py writes.
+/models/
+/data/

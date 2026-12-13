@@ -112,8 +112,7 @@ namespace
 					++n;
 				}
 			}
-			for (size_t i = 0; i < bs.size(); ++i)
-				t[bs[i]] = encode_utf8(static_cast<uint32_t>(cs[i]));
+			for (size_t i = 0; i < bs.size(); ++i) t[bs[i]] = encode_utf8(static_cast<uint32_t>(cs[i]));
 			return t;
 		}();
 		return table;
@@ -165,8 +164,7 @@ namespace
 	// no pair qualifies; ties go to the leftmost pair. `priority(a, b, p)`
 	// returns false when a + b may not merge. A priority queue with stale-
 	// entry checks keeps this O(n log n) rather than rescanning per merge.
-	template <typename PriorityFn>
-	void merge_symbols(std::vector<std::string>& sym, PriorityFn priority)
+	template <typename PriorityFn> void merge_symbols(std::vector<std::string>& sym, PriorityFn priority)
 	{
 		const int n = static_cast<int>(sym.size());
 		if (n < 2) return;
@@ -283,45 +281,45 @@ namespace
 	// Codepoints past ASCII whose class is not the default, letter. Sorted
 	// and disjoint, for a binary search.
 	constexpr cp_range k_cp_ranges[] = {
-		{0x00A1, 0x00A9, CP_OTHER}, {0x00AB, 0x00B1, CP_OTHER}, {0x00B2, 0x00B3, CP_DIGIT},
-		{0x00B4, 0x00B4, CP_OTHER}, {0x00B6, 0x00B8, CP_OTHER}, {0x00B9, 0x00B9, CP_DIGIT},
-		{0x00BB, 0x00BB, CP_OTHER}, {0x00BC, 0x00BE, CP_DIGIT}, {0x00BF, 0x00BF, CP_OTHER},
-		{0x00D7, 0x00D7, CP_OTHER}, {0x00F7, 0x00F7, CP_OTHER}, {0x0300, 0x036F, CP_MARK},
-		{0x0483, 0x0489, CP_MARK}, {0x055A, 0x055F, CP_OTHER}, {0x0589, 0x058A, CP_OTHER},
-		{0x0591, 0x05BD, CP_MARK}, {0x05BE, 0x05BE, CP_OTHER}, {0x05BF, 0x05BF, CP_MARK},
-		{0x05C0, 0x05C0, CP_OTHER}, {0x05C1, 0x05C2, CP_MARK}, {0x05C3, 0x05C3, CP_OTHER},
-		{0x05C4, 0x05C5, CP_MARK}, {0x05C6, 0x05C6, CP_OTHER}, {0x05C7, 0x05C7, CP_MARK},
-		{0x05F3, 0x05F4, CP_OTHER}, {0x0600, 0x060F, CP_OTHER}, {0x0610, 0x061A, CP_MARK},
-		{0x061B, 0x061F, CP_OTHER}, {0x064B, 0x065F, CP_MARK}, {0x0660, 0x0669, CP_DIGIT},
-		{0x066A, 0x066D, CP_OTHER}, {0x0670, 0x0670, CP_MARK}, {0x06D4, 0x06D4, CP_OTHER},
-		{0x06D6, 0x06DC, CP_MARK}, {0x06DD, 0x06DE, CP_OTHER}, {0x06DF, 0x06E4, CP_MARK},
-		{0x06E7, 0x06E8, CP_MARK}, {0x06E9, 0x06E9, CP_OTHER}, {0x06EA, 0x06ED, CP_MARK},
-		{0x06F0, 0x06F9, CP_DIGIT}, {0x06FD, 0x06FE, CP_OTHER}, {0x0E31, 0x0E31, CP_MARK},
-		{0x0E34, 0x0E3A, CP_MARK}, {0x0E3F, 0x0E3F, CP_OTHER}, {0x0E47, 0x0E4E, CP_MARK},
-		{0x0E4F, 0x0E4F, CP_OTHER}, {0x0E50, 0x0E59, CP_DIGIT}, {0x0E5A, 0x0E5B, CP_OTHER},
-		{0x0EB1, 0x0EB1, CP_MARK}, {0x0EB4, 0x0EBC, CP_MARK}, {0x0EC8, 0x0ECE, CP_MARK},
-		{0x0ED0, 0x0ED9, CP_DIGIT}, {0x0F20, 0x0F33, CP_DIGIT}, {0x1040, 0x1049, CP_DIGIT},
-		{0x17E0, 0x17E9, CP_DIGIT}, {0x1810, 0x1819, CP_DIGIT}, {0x1AB0, 0x1AFF, CP_MARK},
-		{0x1DC0, 0x1DFF, CP_MARK}, {0x200B, 0x205E, CP_OTHER}, {0x2060, 0x206F, CP_OTHER},
-		{0x2070, 0x2070, CP_DIGIT}, {0x2074, 0x2079, CP_DIGIT}, {0x207A, 0x207E, CP_OTHER},
-		{0x2080, 0x2089, CP_DIGIT}, {0x208A, 0x208E, CP_OTHER}, {0x20A0, 0x20C0, CP_OTHER},
-		{0x20D0, 0x20F0, CP_MARK}, {0x2150, 0x2189, CP_DIGIT}, {0x218A, 0x218B, CP_OTHER},
-		{0x2190, 0x245F, CP_OTHER}, {0x2460, 0x249B, CP_DIGIT}, {0x249C, 0x24E9, CP_OTHER},
-		{0x24EA, 0x24FF, CP_DIGIT}, {0x2500, 0x2775, CP_OTHER}, {0x2776, 0x2793, CP_DIGIT},
-		{0x2794, 0x2BFF, CP_OTHER}, {0x2E00, 0x2E7F, CP_OTHER}, {0x3001, 0x3004, CP_OTHER},
-		{0x3007, 0x3007, CP_DIGIT}, {0x3008, 0x3020, CP_OTHER}, {0x3021, 0x3029, CP_DIGIT},
-		{0x302A, 0x302F, CP_MARK}, {0x3030, 0x3030, CP_OTHER}, {0x3036, 0x3037, CP_OTHER},
-		{0x3038, 0x303A, CP_DIGIT}, {0x303D, 0x303F, CP_OTHER}, {0x3099, 0x309A, CP_MARK},
-		{0x309B, 0x309C, CP_OTHER}, {0x30A0, 0x30A0, CP_OTHER}, {0x30FB, 0x30FB, CP_OTHER},
-		{0x3190, 0x3191, CP_OTHER}, {0x3192, 0x3195, CP_DIGIT}, {0x3196, 0x319F, CP_OTHER},
-		{0x3200, 0x321E, CP_OTHER}, {0x3220, 0x3229, CP_DIGIT}, {0x322A, 0x3247, CP_OTHER},
-		{0x3248, 0x324F, CP_DIGIT}, {0x3250, 0x3250, CP_OTHER}, {0x3251, 0x325F, CP_DIGIT},
-		{0x3260, 0x327F, CP_OTHER}, {0x3280, 0x3289, CP_DIGIT}, {0x328A, 0x32B0, CP_OTHER},
-		{0x32B1, 0x32BF, CP_DIGIT}, {0x32C0, 0x33FF, CP_OTHER}, {0xFE00, 0xFE0F, CP_MARK},
-		{0xFE10, 0xFE19, CP_OTHER}, {0xFE20, 0xFE2F, CP_MARK}, {0xFE30, 0xFE6B, CP_OTHER},
-		{0xFEFF, 0xFEFF, CP_OTHER}, {0xFF01, 0xFF0F, CP_OTHER}, {0xFF10, 0xFF19, CP_DIGIT},
-		{0xFF1A, 0xFF20, CP_OTHER}, {0xFF3B, 0xFF40, CP_OTHER}, {0xFF5B, 0xFF65, CP_OTHER},
-		{0xFFE0, 0xFFEE, CP_OTHER}, {0xFFF9, 0xFFFD, CP_OTHER}, {0x1D7CE, 0x1D7FF, CP_DIGIT},
+		{0x00A1, 0x00A9, CP_OTHER},   {0x00AB, 0x00B1, CP_OTHER},   {0x00B2, 0x00B3, CP_DIGIT},
+		{0x00B4, 0x00B4, CP_OTHER},   {0x00B6, 0x00B8, CP_OTHER},   {0x00B9, 0x00B9, CP_DIGIT},
+		{0x00BB, 0x00BB, CP_OTHER},   {0x00BC, 0x00BE, CP_DIGIT},   {0x00BF, 0x00BF, CP_OTHER},
+		{0x00D7, 0x00D7, CP_OTHER},   {0x00F7, 0x00F7, CP_OTHER},   {0x0300, 0x036F, CP_MARK},
+		{0x0483, 0x0489, CP_MARK},    {0x055A, 0x055F, CP_OTHER},   {0x0589, 0x058A, CP_OTHER},
+		{0x0591, 0x05BD, CP_MARK},    {0x05BE, 0x05BE, CP_OTHER},   {0x05BF, 0x05BF, CP_MARK},
+		{0x05C0, 0x05C0, CP_OTHER},   {0x05C1, 0x05C2, CP_MARK},    {0x05C3, 0x05C3, CP_OTHER},
+		{0x05C4, 0x05C5, CP_MARK},    {0x05C6, 0x05C6, CP_OTHER},   {0x05C7, 0x05C7, CP_MARK},
+		{0x05F3, 0x05F4, CP_OTHER},   {0x0600, 0x060F, CP_OTHER},   {0x0610, 0x061A, CP_MARK},
+		{0x061B, 0x061F, CP_OTHER},   {0x064B, 0x065F, CP_MARK},    {0x0660, 0x0669, CP_DIGIT},
+		{0x066A, 0x066D, CP_OTHER},   {0x0670, 0x0670, CP_MARK},    {0x06D4, 0x06D4, CP_OTHER},
+		{0x06D6, 0x06DC, CP_MARK},    {0x06DD, 0x06DE, CP_OTHER},   {0x06DF, 0x06E4, CP_MARK},
+		{0x06E7, 0x06E8, CP_MARK},    {0x06E9, 0x06E9, CP_OTHER},   {0x06EA, 0x06ED, CP_MARK},
+		{0x06F0, 0x06F9, CP_DIGIT},   {0x06FD, 0x06FE, CP_OTHER},   {0x0E31, 0x0E31, CP_MARK},
+		{0x0E34, 0x0E3A, CP_MARK},    {0x0E3F, 0x0E3F, CP_OTHER},   {0x0E47, 0x0E4E, CP_MARK},
+		{0x0E4F, 0x0E4F, CP_OTHER},   {0x0E50, 0x0E59, CP_DIGIT},   {0x0E5A, 0x0E5B, CP_OTHER},
+		{0x0EB1, 0x0EB1, CP_MARK},    {0x0EB4, 0x0EBC, CP_MARK},    {0x0EC8, 0x0ECE, CP_MARK},
+		{0x0ED0, 0x0ED9, CP_DIGIT},   {0x0F20, 0x0F33, CP_DIGIT},   {0x1040, 0x1049, CP_DIGIT},
+		{0x17E0, 0x17E9, CP_DIGIT},   {0x1810, 0x1819, CP_DIGIT},   {0x1AB0, 0x1AFF, CP_MARK},
+		{0x1DC0, 0x1DFF, CP_MARK},    {0x200B, 0x205E, CP_OTHER},   {0x2060, 0x206F, CP_OTHER},
+		{0x2070, 0x2070, CP_DIGIT},   {0x2074, 0x2079, CP_DIGIT},   {0x207A, 0x207E, CP_OTHER},
+		{0x2080, 0x2089, CP_DIGIT},   {0x208A, 0x208E, CP_OTHER},   {0x20A0, 0x20C0, CP_OTHER},
+		{0x20D0, 0x20F0, CP_MARK},    {0x2150, 0x2189, CP_DIGIT},   {0x218A, 0x218B, CP_OTHER},
+		{0x2190, 0x245F, CP_OTHER},   {0x2460, 0x249B, CP_DIGIT},   {0x249C, 0x24E9, CP_OTHER},
+		{0x24EA, 0x24FF, CP_DIGIT},   {0x2500, 0x2775, CP_OTHER},   {0x2776, 0x2793, CP_DIGIT},
+		{0x2794, 0x2BFF, CP_OTHER},   {0x2E00, 0x2E7F, CP_OTHER},   {0x3001, 0x3004, CP_OTHER},
+		{0x3007, 0x3007, CP_DIGIT},   {0x3008, 0x3020, CP_OTHER},   {0x3021, 0x3029, CP_DIGIT},
+		{0x302A, 0x302F, CP_MARK},    {0x3030, 0x3030, CP_OTHER},   {0x3036, 0x3037, CP_OTHER},
+		{0x3038, 0x303A, CP_DIGIT},   {0x303D, 0x303F, CP_OTHER},   {0x3099, 0x309A, CP_MARK},
+		{0x309B, 0x309C, CP_OTHER},   {0x30A0, 0x30A0, CP_OTHER},   {0x30FB, 0x30FB, CP_OTHER},
+		{0x3190, 0x3191, CP_OTHER},   {0x3192, 0x3195, CP_DIGIT},   {0x3196, 0x319F, CP_OTHER},
+		{0x3200, 0x321E, CP_OTHER},   {0x3220, 0x3229, CP_DIGIT},   {0x322A, 0x3247, CP_OTHER},
+		{0x3248, 0x324F, CP_DIGIT},   {0x3250, 0x3250, CP_OTHER},   {0x3251, 0x325F, CP_DIGIT},
+		{0x3260, 0x327F, CP_OTHER},   {0x3280, 0x3289, CP_DIGIT},   {0x328A, 0x32B0, CP_OTHER},
+		{0x32B1, 0x32BF, CP_DIGIT},   {0x32C0, 0x33FF, CP_OTHER},   {0xFE00, 0xFE0F, CP_MARK},
+		{0xFE10, 0xFE19, CP_OTHER},   {0xFE20, 0xFE2F, CP_MARK},    {0xFE30, 0xFE6B, CP_OTHER},
+		{0xFEFF, 0xFEFF, CP_OTHER},   {0xFF01, 0xFF0F, CP_OTHER},   {0xFF10, 0xFF19, CP_DIGIT},
+		{0xFF1A, 0xFF20, CP_OTHER},   {0xFF3B, 0xFF40, CP_OTHER},   {0xFF5B, 0xFF65, CP_OTHER},
+		{0xFFE0, 0xFFEE, CP_OTHER},   {0xFFF9, 0xFFFD, CP_OTHER},   {0x1D7CE, 0x1D7FF, CP_DIGIT},
 		{0x1F000, 0x1F0FF, CP_OTHER}, {0x1F100, 0x1F10C, CP_DIGIT}, {0x1F10D, 0x1FBEF, CP_OTHER},
 		{0x1FBF0, 0x1FBF9, CP_DIGIT}, {0xE0000, 0xE007F, CP_OTHER}, {0xE0100, 0xE01EF, CP_MARK},
 	};
@@ -339,9 +337,9 @@ namespace
 	cp_class classify(const uint32_t cp)
 	{
 		if (cp == '\n' || cp == '\r') return CP_NEWLINE;
-		if (cp == ' ' || cp == '\t' || cp == '\v' || cp == '\f' || cp == 0x85 || cp == 0xA0
-			|| (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029
-			|| cp == 0x202F || cp == 0x205F || cp == 0x3000)
+		if (cp == ' ' || cp == '\t' || cp == '\v' || cp == '\f' || cp == 0x85 || cp == 0xA0 ||
+		    (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+		    cp == 0x3000)
 			return CP_SPACE;
 		if (cp < 0x80)
 		{
@@ -355,8 +353,8 @@ namespace
 		{
 			const uint32_t off = cp & 0x7F;
 			if (off >= 0x66 && off <= 0x6F) return CP_DIGIT;
-			if (off <= 0x03 || (off >= 0x3A && off <= 0x3C) || (off >= 0x3E && off <= 0x4F)
-				|| (off >= 0x51 && off <= 0x57) || off == 0x62 || off == 0x63)
+			if (off <= 0x03 || (off >= 0x3A && off <= 0x3C) || (off >= 0x3E && off <= 0x4F) ||
+			    (off >= 0x51 && off <= 0x57) || off == 0x62 || off == 0x63)
 				return CP_MARK;
 			return (cp == 0x0964 || cp == 0x0965 || cp == 0x0970) ? CP_OTHER : CP_LETTER;
 		}
@@ -387,8 +385,7 @@ namespace
 			if (n == 2) cp = ((c0 & 0x1Fu) << 6) | (s[i + 1] & 0x3Fu);
 			else if (n == 3) cp = ((c0 & 0x0Fu) << 12) | ((s[i + 1] & 0x3Fu) << 6) | (s[i + 2] & 0x3Fu);
 			else if (n == 4)
-				cp = ((c0 & 0x07u) << 18) | ((s[i + 1] & 0x3Fu) << 12) | ((s[i + 2] & 0x3Fu) << 6)
-					| (s[i + 3] & 0x3Fu);
+				cp = ((c0 & 0x07u) << 18) | ((s[i + 1] & 0x3Fu) << 12) | ((s[i + 2] & 0x3Fu) << 6) | (s[i + 3] & 0x3Fu);
 			out.push_back({static_cast<uint32_t>(i), cp, (n == 1 && c0 >= 0x80) ? CP_OTHER : classify(cp)});
 			i += n;
 		}
@@ -403,8 +400,14 @@ namespace
 			if (c.cls == CP_MARK) c.cls = marks_are_letters ? CP_LETTER : CP_OTHER;
 		const size_t n = cps.size();
 		std::vector<std::string> chunks;
-		auto cls = [&](const size_t k) { return cps[k].cls; };
-		auto is_ws = [&](const size_t k) { return cps[k].cls == CP_SPACE || cps[k].cls == CP_NEWLINE; };
+		auto cls = [&](const size_t k)
+		{
+			return cps[k].cls;
+		};
+		auto is_ws = [&](const size_t k)
+		{
+			return cps[k].cls == CP_SPACE || cps[k].cls == CP_NEWLINE;
+		};
 		auto lower = [&](const size_t k) -> uint32_t
 		{
 			const uint32_t c = cps[k].cp;
@@ -438,8 +441,8 @@ namespace
 			}
 			{
 				size_t j = i;
-				if (cls(j) != CP_LETTER && cls(j) != CP_DIGIT && cls(j) != CP_NEWLINE
-					&& j + 1 < n && cls(j + 1) == CP_LETTER)
+				if (cls(j) != CP_LETTER && cls(j) != CP_DIGIT && cls(j) != CP_NEWLINE && j + 1 < n &&
+				    cls(j + 1) == CP_LETTER)
 					++j;
 				if (cls(j) == CP_LETTER)
 				{
@@ -475,9 +478,9 @@ namespace
 				if (cls(k) == CP_NEWLINE) last_nl = k;
 				++k;
 			}
-			if (last_nl < n) emit(last_nl + 1); // \s*[\r\n]+
+			if (last_nl < n) emit(last_nl + 1);                 // \s*[\r\n]+
 			else if (k > i && k < n && k - i >= 2) emit(k - 1); // \s+(?!\S): leave one space for the word
-			else if (k > i) emit(k); // \s+
+			else if (k > i) emit(k);                            // \s+
 			else emit(i + 1);
 		}
 		return chunks;
@@ -496,17 +499,14 @@ namespace
 		{
 		case VOCAB_TOKEN_CONTROL:
 		case VOCAB_TOKEN_UNUSED:
-		case VOCAB_TOKEN_UNKNOWN:
-			return {};
+		case VOCAB_TOKEN_UNKNOWN: return {};
 		case VOCAB_TOKEN_BYTE:
-			{
-				const int b = parse_byte_token(t);
-				return b >= 0 ? std::string(1, static_cast<char>(b)) : std::string();
-			}
-		case VOCAB_TOKEN_USER_DEFINED:
-			return v.kind == vocab_kind::gpt2 ? t : marks_to_spaces(t);
-		default:
-			return v.kind == vocab_kind::gpt2 ? unicode_to_bytes(t) : marks_to_spaces(t);
+		{
+			const int b = parse_byte_token(t);
+			return b >= 0 ? std::string(1, static_cast<char>(b)) : std::string();
+		}
+		case VOCAB_TOKEN_USER_DEFINED: return v.kind == vocab_kind::gpt2 ? t : marks_to_spaces(t);
+		default: return v.kind == vocab_kind::gpt2 ? unicode_to_bytes(t) : marks_to_spaces(t);
 		}
 	}
 
@@ -519,15 +519,11 @@ namespace
 		case GGUF_TYPE_UINT8:
 		case GGUF_TYPE_UINT16:
 		case GGUF_TYPE_UINT32:
-		case GGUF_TYPE_UINT64:
-			out = static_cast<int>(val->u64);
-			return true;
+		case GGUF_TYPE_UINT64: out = static_cast<int>(val->u64); return true;
 		case GGUF_TYPE_INT8:
 		case GGUF_TYPE_INT16:
 		case GGUF_TYPE_INT32:
-		case GGUF_TYPE_INT64:
-			out = static_cast<int>(val->i64);
-			return true;
+		case GGUF_TYPE_INT64: out = static_cast<int>(val->i64); return true;
 		default: return false;
 		}
 	}
@@ -556,7 +552,11 @@ namespace
 			const size_t end = tpl.find('"', i + 1);
 			if (end == std::string::npos || end > close) break;
 			std::string s = tpl.substr(i + 1, end - i - 1);
-			if (have_key) out.emplace(std::move(key), std::move(s));
+			if (have_key)
+			{
+				out.emplace(std::move(key), std::move(s));
+				key.clear();
+			}
 			else key = std::move(s);
 			have_key = !have_key;
 			i = end;
@@ -657,8 +657,7 @@ namespace
 bool vocab_load(const gguf_file& f, model_vocab& v)
 {
 	const gguf_value* tokens = gguf_find_kv(f, "tokenizer.ggml.tokens");
-	if (!tokens || tokens->type != GGUF_TYPE_ARRAY || tokens->arr_type != GGUF_TYPE_STRING
-		|| tokens->arr.empty())
+	if (!tokens || tokens->type != GGUF_TYPE_ARRAY || tokens->arr_type != GGUF_TYPE_STRING || tokens->arr.empty())
 		return llmcpu_fail(LLMCPU_ERR_UNSUPPORTED_MODEL, "the file has no tokenizer vocabulary");
 	const size_t n = tokens->arr.size();
 	if (n > static_cast<size_t>(INT32_MAX))
@@ -668,13 +667,13 @@ bool vocab_load(const gguf_file& f, model_vocab& v)
 	for (size_t i = 0; i < n; ++i) v.tokens[i] = tokens->arr[i].str;
 
 	if (const gguf_value* sc = gguf_find_kv(f, "tokenizer.ggml.scores");
-		sc && sc->type == GGUF_TYPE_ARRAY && sc->arr.size() == n)
+	    sc && sc->type == GGUF_TYPE_ARRAY && sc->arr.size() == n)
 	{
 		v.scores.resize(n);
 		for (size_t i = 0; i < n; ++i) v.scores[i] = static_cast<float>(sc->arr[i].f64);
 	}
 	if (const gguf_value* tt = gguf_find_kv(f, "tokenizer.ggml.token_type");
-		tt && tt->type == GGUF_TYPE_ARRAY && tt->arr.size() == n)
+	    tt && tt->type == GGUF_TYPE_ARRAY && tt->arr.size() == n)
 	{
 		v.types.resize(n);
 		for (size_t i = 0; i < n; ++i) v.types[i] = static_cast<int32_t>(tt->arr[i].i64);
@@ -694,11 +693,10 @@ bool vocab_load(const gguf_file& f, model_vocab& v)
 		v.model = tm->str;
 
 	if (const gguf_value* mg = gguf_find_kv(f, "tokenizer.ggml.merges");
-		mg && mg->type == GGUF_TYPE_ARRAY && mg->arr_type == GGUF_TYPE_STRING)
+	    mg && mg->type == GGUF_TYPE_ARRAY && mg->arr_type == GGUF_TYPE_STRING)
 	{
 		v.merge_rank.reserve(mg->arr.size() * 2);
-		for (size_t i = 0; i < mg->arr.size(); ++i)
-			v.merge_rank.emplace(mg->arr[i].str, static_cast<int>(i));
+		for (size_t i = 0; i < mg->arr.size(); ++i) v.merge_rank.emplace(mg->arr[i].str, static_cast<int>(i));
 	}
 
 	if (v.model == "gpt2")
@@ -720,8 +718,7 @@ bool vocab_load(const gguf_file& f, model_vocab& v)
 	// SentencePiece Llama models prepend a space unless the file says
 	// otherwise; Gemma files always say.
 	std::string arch;
-	if (const gguf_value* a = gguf_find_kv(f, "general.architecture"); a && a->type == GGUF_TYPE_STRING)
-		arch = a->str;
+	if (const gguf_value* a = gguf_find_kv(f, "general.architecture"); a && a->type == GGUF_TYPE_STRING) arch = a->str;
 	v.add_space_prefix = (v.kind == vocab_kind::spm && arch == "llama");
 	kv_bool(f, "tokenizer.ggml.add_space_prefix", v.add_space_prefix);
 	kv_bool(f, "tokenizer.ggml.add_bos_token", v.add_bos);
@@ -797,8 +794,8 @@ bool vocab_load(const gguf_file& f, model_vocab& v)
 		v.tok_channel_end = find({"<channel|>"});
 		v.developer_turn = v.chat == chat_format::gemma && find({"<start_function_declaration>"}) >= 0;
 		// The template is Jinja source, so its newline is the two characters "\n".
-		v.empty_thought = v.tok_channel_start >= 0 && v.tok_channel_end >= 0 && have_tpl
-			&& tpl->str.find("<|channel>thought\\n<channel|>") != std::string::npos;
+		v.empty_thought = v.tok_channel_start >= 0 && v.tok_channel_end >= 0 && have_tpl &&
+		                  tpl->str.find("<|channel>thought\\n<channel|>") != std::string::npos;
 		if (v.chat == chat_format::gemma4 && v.tok_channel_start >= 0 && v.tok_channel_end >= 0)
 		{
 			v.tok_thought_open = v.tok_channel_start;
@@ -835,13 +832,12 @@ bool vocab_load(const gguf_file& f, model_vocab& v)
 	// end markers when the file marks them as control tokens.
 	auto add_eog = [&](const int id)
 	{
-		if (id >= 0 && std::find(v.eog_ids.begin(), v.eog_ids.end(), id) == v.eog_ids.end())
-			v.eog_ids.push_back(id);
+		if (id >= 0 && std::find(v.eog_ids.begin(), v.eog_ids.end(), id) == v.eog_ids.end()) v.eog_ids.push_back(id);
 	};
 	add_eog(v.eos_id);
 	add_eog(v.tok_turn_end);
-	for (const char* name : {"<end_of_turn>", "<turn|>", "<|eot_id|>", "<|eom_id|>", "<|end_of_text|>",
-	                         "<|endoftext|>", "<|im_end|>", "<eos>", "</s>"})
+	for (const char* name : {"<end_of_turn>", "<turn|>", "<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "<|endoftext|>",
+	                         "<|im_end|>", "<eos>", "</s>"})
 	{
 		const auto it = v.token_to_id.find(name);
 		if (it == v.token_to_id.end()) continue;
@@ -858,8 +854,7 @@ namespace
 	// Encode text that holds no user-defined token. `space_prefix` is the
 	// SentencePiece leading space, which llama.cpp gives the start of the
 	// text and the text after each user-defined token.
-	void encode_fragment(const model_vocab& v, const std::string& text, const bool space_prefix,
-	                     std::vector<int>& out)
+	void encode_fragment(const model_vocab& v, const std::string& text, const bool space_prefix, std::vector<int>& out)
 	{
 		std::vector<std::string> sym;
 		if (v.kind == vocab_kind::gpt2)

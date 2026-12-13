@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+
+# x64 Linux alone besides Windows: llmcpu emits x86-64 code.
+case "$(uname -s)" in
+    Linux)  os=linux ;;
+    *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
+esac
+
+usage() {
+    cat <<'EOF'
+Usage: ./dd <command> [args...]
+
+Commands:
+  build         Configure and build Debug and Release
+  debug         Configure and build Debug
+  release       Configure and build Release
+  test          Build and run CTest for Debug and Release
+  test-debug    Build and run CTest for Debug
+  test-release  Build and run CTest for Release
+  run           Build Release and run llmcpu (its arguments follow: ./dd run -m NAME)
+  download      Build Release and download a model: llmcpu --download [NAME] [-y]
+  example       Fetch Fashion-MNIST into data/ and train the mlp example on it (its arguments follow)
+  clean         Remove build directories for this OS
+  fmt           Run clang-format on repo sources
+  help          Show this help
+EOF
+}
+
+build_cfg() {
+    cfg=$1; shift
+    cmake --preset "$os-$cfg"
+    cmake --build --preset "$os-$cfg" "$@"
+}
+
+test_cfg() {
+    cfg=$1; shift
+    build_cfg "$cfg"
+    ctest --preset "$os-$cfg" "$@"
+}
+
+cmd="${1:-}"
+if [ -z "$cmd" ] || [ "$cmd" = "help" ] || [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ]; then
+    usage
+    exit 0
+fi
+shift
+
+case "$cmd" in
+    build)        build_cfg debug "$@" && build_cfg release "$@" ;;
+    debug)        build_cfg debug "$@" ;;
+    release)      build_cfg release "$@" ;;
+    test)         test_cfg debug "$@" && test_cfg release "$@" ;;
+    test-debug)   test_cfg debug "$@" ;;
+    test-release) test_cfg release "$@" ;;
+    run)          build_cfg release && exec ./exe/llmcpu "$@" ;;
+    download)     build_cfg release && exec ./exe/llmcpu --download "$@" ;;
+    example)      python3 tools/fetch_fashion_mnist.py && build_cfg release && exec ./build/x64-linux/release/fashion_mnist "$@" ;;
+    clean)        rm -rf "build/x64-linux" ;;
+    fmt)          find src examples tests -type f \( -name '*.h' -o -name '*.hpp' -o -name '*.c' -o -name '*.cpp' \) -print0 2>/dev/null | xargs -0 -r clang-format -i ;;
+    *)
+        echo "Unknown command: $cmd" >&2
+        echo "" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

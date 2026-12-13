@@ -75,12 +75,12 @@ namespace
 	void print_help()
 	{
 		ui_info("Type a line to see how close in meaning it is to each line before it\n"
-			"(1 = the same meaning, around 0 = unrelated).\n"
-			"Commands:\n"
-			"  /list     the lines so far\n"
-			"  /reset    forget them\n"
-			"  /exit     quit (so do Ctrl-D, or Ctrl-Z then Enter on Windows)\n"
-			"  /help     this list");
+		        "(1 = the same meaning, around 0 = unrelated).\n"
+		        "Commands:\n"
+		        "  /list     the lines so far\n"
+		        "  /reset    forget them\n"
+		        "  /exit     quit (so do Ctrl-D, or Ctrl-Z then Enter on Windows)\n"
+		        "  /help     this list");
 	}
 }
 
@@ -152,8 +152,8 @@ int run_embed(const app_options& o, llmcpu_model* model)
 
 	ui_info("%s%s%s (%s, %d layers) - a text-embedding model: %d values per text, task \"%s\"", ui_bold(), info.name,
 	        ui_reset(), info.architecture, info.n_layer, dim, task.c_str());
-	ui_info("%sType a line to see how close in meaning it is to the lines before it. /help lists commands.%s",
-	        ui_dim(), ui_reset());
+	ui_info("%sType a line to see how close in meaning it is to the lines before it. /help lists commands.%s", ui_dim(),
+	        ui_reset());
 
 	std::vector<std::pair<std::string, std::vector<float>>> seen;
 	std::string line;
@@ -198,6 +198,7 @@ int run_embed(const app_options& o, llmcpu_model* model)
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
 		std::vector<std::pair<float, size_t>> ranked;
+		ranked.reserve(seen.size());
 		for (size_t i = 0; i < seen.size(); ++i) ranked.emplace_back(dot(vec, seen[i].second), i);
 		std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 		const size_t shown = std::min<size_t>(ranked.size(), 5);

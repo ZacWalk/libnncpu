@@ -38,20 +38,20 @@ struct app_options
 	app_mode mode = app_mode::chat;
 	std::vector<std::string> args; // the mode's positional arguments
 
-	std::string model; // -m: a path, or a name from the download catalogue
-	std::string prompt; // -p: answer this one message and exit
-	std::string system_prompt; // --system
+	std::string model;                        // -m: a path, or a name from the download catalogue
+	std::string prompt;                       // -p: answer this one message and exit
+	std::string system_prompt;                // --system
 	std::string translate_from, translate_to; // --translate FROM:TO: translate instead of chatting
-	std::string task; // --task: embedding models' task prefix (embed.h); "" = chosen by mode
-	int dim = 0; // --dim: embedding values to keep; 0 = all
-	std::string draft; // --draft: an MTP drafter; "" = look for one (Gemma 4)
-	bool no_draft = false; // --no-draft
-	bool kv_f32 = false; // --kv-f32: an F32 K/V cache
-	bool think = false; // --think: let the model reason before it answers
-	int n_draft = 0; // --draft-n: most tokens drafted per step; 0 = library default
+	std::string task;                         // --task: embedding models' task prefix (embed.h); "" = chosen by mode
+	int dim = 0;                              // --dim: embedding values to keep; 0 = all
+	std::string draft;                        // --draft: an MTP drafter; "" = look for one (Gemma 4)
+	bool no_draft = false;                    // --no-draft
+	bool kv_f32 = false;                      // --kv-f32: an F32 K/V cache
+	bool think = false;                       // --think: let the model reason before it answers
+	int n_draft = 0;                          // --draft-n: most tokens drafted per step; 0 = library default
 	llmcpu_weight_format weights = LLMCPU_WEIGHTS_Q8_0;
 	int n_predict = 0; // -n: most tokens per reply; 0 = until the turn ends
-	int n_ctx = 0; // -c: 0 = min(4096, the model's training context)
+	int n_ctx = 0;     // -c: 0 = min(4096, the model's training context)
 	int n_threads = 0; // -t: 0 = library default
 	llmcpu_sampler_params sampler = llmcpu_sampler_default_params();
 	uint64_t seed = 0; // 0 = random

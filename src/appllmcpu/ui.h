@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <string>
 
-std::string format_bytes(uint64_t bytes); // "1.0 GB", "512 MB"
+std::string format_bytes(uint64_t bytes);    // "1.0 GB", "512 MB"
 std::string format_duration(double seconds); // "0:42", "1:05:09"
 
 // `path` with the home directory written as "~".

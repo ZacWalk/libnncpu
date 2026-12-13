@@ -57,8 +57,7 @@ int64_t llmcpu_time_us()
 
 int64_t llmcpu_time_ns()
 {
-	return std::chrono::duration_cast<std::chrono::nanoseconds>(
-		llmcpu_clock::now().time_since_epoch()).count();
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(llmcpu_clock::now().time_since_epoch()).count();
 }
 
 // ============================================================================
@@ -79,24 +78,8 @@ namespace
 	perf_slot_data g_perf[LLMCPU_PERF_COUNT]{};
 
 	const char* const g_perf_names[LLMCPU_PERF_COUNT] = {
-		"embed",
-		"ple_prep",
-		"norm",
-		"attn_qkv",
-		"attn_rope",
-		"attn_core",
-		"attn_out",
-		"dn_proj",
-		"dn_core",
-		"dn_out",
-		"ffn_gate_up",
-		"ffn_act",
-		"ffn_down",
-		"moe_route",
-		"moe_experts",
-		"ple_layer",
-		"lm_head",
-		"mtp_draft",
+		"embed",  "ple_prep",    "norm",    "attn_qkv", "attn_rope", "attn_core",   "attn_out",  "dn_proj", "dn_core",
+		"dn_out", "ffn_gate_up", "ffn_act", "ffn_down", "moe_route", "moe_experts", "ple_layer", "lm_head", "mtp_draft",
 	};
 
 	void appendf(std::string& out, const char* fmt, ...) LLMCPU_PRINTF(2, 3);
@@ -110,9 +93,15 @@ namespace
 	}
 }
 
-void llmcpu_perf_enable_avx(const bool enabled) { g_llmcpu_perf_on = enabled; }
+void llmcpu_perf_enable_avx(const bool enabled)
+{
+	g_llmcpu_perf_on = enabled;
+}
 
-void llmcpu_perf_reset_avx() { memset(g_perf, 0, sizeof(g_perf)); }
+void llmcpu_perf_reset_avx()
+{
+	memset(g_perf, 0, sizeof(g_perf));
+}
 
 void llmcpu_perf_add(const llmcpu_perf_slot slot, const int64_t ns, const uint64_t bytes)
 {
@@ -142,10 +131,9 @@ const char* llmcpu_perf_report_avx(const char* title, const int32_t n_tokens)
 	}
 
 	appendf(out, "llmcpu perf — %s\n", title);
-	appendf(out, "  %-12s %10s %7s %10s %10s %10s\n",
-	        "phase", "ms", "%", "calls", "us/call", "GB/s");
-	appendf(out, "  %-12s %10s %7s %10s %10s %10s\n",
-	        "------------", "----------", "-------", "----------", "----------", "----------");
+	appendf(out, "  %-12s %10s %7s %10s %10s %10s\n", "phase", "ms", "%", "calls", "us/call", "GB/s");
+	appendf(out, "  %-12s %10s %7s %10s %10s %10s\n", "------------", "----------", "-------", "----------",
+	        "----------", "----------");
 	for (int i = 0; i < LLMCPU_PERF_COUNT; ++i)
 	{
 		const auto& s = g_perf[i];
@@ -153,15 +141,12 @@ const char* llmcpu_perf_report_avx(const char* title, const int32_t n_tokens)
 		const double ms = static_cast<double>(s.ns) / 1e6;
 		const double pct = 100.0 * static_cast<double>(s.ns) / static_cast<double>(total_ns);
 		const double us_per_call = static_cast<double>(s.ns) / 1e3 / static_cast<double>(s.calls);
-		appendf(out, "  %-12s %10.1f %6.1f%% %10llu %10.1f",
-		        g_perf_names[i], ms, pct,
+		appendf(out, "  %-12s %10.1f %6.1f%% %10llu %10.1f", g_perf_names[i], ms, pct,
 		        static_cast<unsigned long long>(s.calls), us_per_call);
-		if (s.bytes > 0)
-			appendf(out, " %10.1f", static_cast<double>(s.bytes) / static_cast<double>(s.ns));
+		if (s.bytes > 0) appendf(out, " %10.1f", static_cast<double>(s.bytes) / static_cast<double>(s.ns));
 		out += '\n';
 	}
-	appendf(out, "  %-12s %10.1f %6.1f%%\n", "TOTAL",
-	        static_cast<double>(total_ns) / 1e6, 100.0);
+	appendf(out, "  %-12s %10.1f %6.1f%%\n", "TOTAL", static_cast<double>(total_ns) / 1e6, 100.0);
 	if (total_bytes > 0)
 	{
 		appendf(out, "  weight traffic: %.2f GB @ %.1f GB/s effective\n",
@@ -170,8 +155,8 @@ const char* llmcpu_perf_report_avx(const char* title, const int32_t n_tokens)
 	}
 	if (n_tokens > 0)
 	{
-		appendf(out, "  %.2f ms/token over %d tokens\n",
-		        static_cast<double>(total_ns) / 1e6 / n_tokens, static_cast<int>(n_tokens));
+		appendf(out, "  %.2f ms/token over %d tokens\n", static_cast<double>(total_ns) / 1e6 / n_tokens,
+		        static_cast<int>(n_tokens));
 	}
 	return out.c_str();
 }
@@ -182,7 +167,7 @@ const char* llmcpu_perf_report_avx(const char* title, const int32_t n_tokens)
 
 struct llmcpu_type_info
 {
-	int blck; // elements per storage block
+	int blck;     // elements per storage block
 	size_t bytes; // bytes per storage block
 };
 
@@ -221,14 +206,15 @@ void llmcpu_bf16_to_f32_row(const llmcpu_bf16_t* src, float* dst, const size_t n
 	}
 }
 
-size_t llmcpu_type_size(const llmcpu_type t) { return g_type_info[t].bytes; }
+size_t llmcpu_type_size(const llmcpu_type t)
+{
+	return g_type_info[t].bytes;
+}
 
 int64_t llmcpu_nelements(const llmcpu_tensor* t)
 {
-	return static_cast<int64_t>(t->ne[0])
-		* static_cast<int64_t>(t->ne[1])
-		* static_cast<int64_t>(t->ne[2])
-		* static_cast<int64_t>(t->ne[3]);
+	return static_cast<int64_t>(t->ne[0]) * static_cast<int64_t>(t->ne[1]) * static_cast<int64_t>(t->ne[2]) *
+	       static_cast<int64_t>(t->ne[3]);
 }
 
 size_t llmcpu_nbytes(const llmcpu_tensor* t)

@@ -1,59 +1,69 @@
-# libnncpu — run LLMs on the CPU
+# libnncpu — agent instructions
 
-**Read [docs/design.md](docs/design.md) first.** It is the single source of
-truth for how llmcpu works: layering, dtypes and the Q8_0 split layout, the JIT
-and its ABI, threading, the forward pass, the profiler, and the current
-performance picture. This file covers only the rules for *changing* the code.
-When you change behaviour, update `docs/design.md`; `README.md` and this file
-link to it rather than restating it. When you add, remove or repurpose a source
-file or change a flow, also update `docs/llmcpu-diagram.py` and re-run it to
-redraw `llmcpu-diagram.png`.
+[README.md](README.md): what the two libraries are and how to build, test and
+use them. Read the design document for the library you change first:
+[docs/design.md](docs/design.md) is the single source of truth for how llmcpu
+works - layering, dtypes and the Q8_0 split layout, the JIT and its ABI,
+threading, the forward pass, the profiler - and [docs/mlp.md](docs/mlp.md) for
+mlp's API rules, numerics and checkpoint format. This file covers only the
+rules for *changing* the code. When behaviour changes, update the design
+document; the README and this file link to it rather than restating it. When
+you add, remove or repurpose an llmcpu source file or change a flow, also
+update `docs/llmcpu-diagram.py` and re-run it to redraw `llmcpu-diagram.png`.
 
-## Project identity
+## Non-negotiables
 
-- **Repository:** `libnncpu`, at `ZacWalk/libnncpu`. Use `libnncpu` for checkout paths and repository links. The library target is `libllmcpu`, the C API is `llmcpu_*`, and the executable is `llmcpu`; do not rename those as part of documentation maintenance. [nncpu](https://github.com/ZacWalk/nncpu) is the Rust port; it is a separate repository.
-- **Executable:** one binary, `llmcpu.exe` (Debug: `llmcpu-d.exe`) on Windows; `llmcpu` / `llmcpu-d` on Linux. No second exe for tests, no second exe for tooling.
-- **Platforms:** Windows x64 (MSVC v143+) and Linux x64 (g++ 10+ / clang++ 12+, including WSL2). C++20, C17. Build system is CMake + Ninja on both.
-- **CPU baseline:** AVX2 + FMA. Do **not** use AVX-512 intrinsics or codegen. Detect AVX2/FMA at startup; refuse to run on older CPUs.
-- **No new dependencies** without an explicit ask. Must build with only MSVC + the Windows SDK, or g++/clang + libstdc++.
+- **Two libraries, plain-C APIs.** `src/libllmcpu/llmcpu.h` and
+  `src/libmlp/mlp.h` are the whole public surface; every other header is
+  internal. Target names (`libllmcpu`/`llmcpu::llmcpu`, `mlp`/`mlp::mlp`),
+  function names and signatures do not change without an explicit ask:
+  price-app links `mlp` and records its numerics. Additions are fine.
+- **Libraries alone inside another project.** When libnncpu is not the
+  top-level project it builds `libllmcpu` and `mlp` and nothing else - no app,
+  examples or tests - and `LIBNNCPU_LLM` / `LIBNNCPU_MLP` leave either out.
+  Never set `CMAKE_MSVC_RUNTIME_LIBRARY`: the CRT is the consumer's choice.
+- **No dependencies.** MSVC and the Windows SDK, or GCC and libstdc++; nothing
+  else without an explicit ask. Data and models are fetched, never committed:
+  `tools/fetch_fashion_mnist.py` pins Fashion-MNIST by SHA-256, and models
+  live in `models/` or `~/models`.
+- **llmcpu: x86-64 with AVX2 + FMA.** No AVX-512 intrinsics or codegen. Detect
+  AVX2/FMA at startup and refuse to run on older CPUs.
+- **mlp: the same bits everywhere.** Scalar binary32 in one fixed order; no
+  fused multiply-add (`/fp:precise`, `-ffp-contract=off -fno-fast-math` on its
+  sources), no reassociation, no SIMD intrinsics. A change that moves the
+  `golden_bits` hashes in `tests/mlp_tests.cpp` changes what price-app's
+  recorded runs reproduce (`cmlp-f32-scalar-he-splitmix64-v1`): don't, unless
+  asked, and then say so in docs/mlp.md.
+- **mlp's checkpoints.** Version 1, `CMLP`, is read exactly as written or
+  refused; a layout change is a new version with its own reader. Saves stay
+  atomic (new file, flush, one-step replace), loads stay transactional.
 
-## Repository layout
+## Layout
 
-Keep the two source components in their current directories; keep each
-directory internally flat. The stable library interface is the plain-C
-`src/libllmcpu/llmcpu.h`; other library headers are private implementation details.
+| Path | Holds |
+|---|---|
+| `src/libllmcpu/` | libllmcpu: model and runtime, tokenizer and sessions, GGUF, kernels, JIT, OS layer (`sys_*.cpp`); `llmcpu.h` is its API |
+| `src/appllmcpu/` | `llmcpu`, the app: CLI, chat and translation, embeddings, model picker and downloader, UI, and every llmcpu test (`tests.cpp`) |
+| `src/libmlp/` | mlp: `mlp.h` the API, `mlp.cpp` its checks, `network.cpp` the arithmetic, `checkpoint.cpp` the file, `system.cpp` the OS (entropy, durable files) |
+| `examples/*.c` | Plain-C consumers of llmcpu.h: `minimal.c`, `embed.c`, `function_call.c` |
+| `examples/fashion_mnist/` | The Fashion-MNIST classifier on mlp, and a PyTorch baseline |
+| `tests/` | `mlp_tests.cpp`, and the example's CTest checks with the small dataset CMake generates |
+| `tools/fetch_fashion_mnist.py` | Fashion-MNIST's IDX files, checked, to `data/*.csv` |
+| `docs/` | `design.md` and `llmcpu.md` (llmcpu), `models.md` (measurements), `mlp.md`; `llmcpu-diagram.py` draws `llmcpu-diagram.png`, `llmcpu-demo.py` records `ncc-prompt.gif` |
+| `cmake/` | Package config templates, `dependencies.cmake` and its (empty) pin manifest |
+| `exe/`, `build/`, `models/`, `data/`, `tmp/` | The app's binaries (`llmcpu`, `llmcpu-d`), build trees, model files, the fetched dataset, scratch: none in Git |
 
-```
-CMakeLists.txt               CMake build, targets libllmcpu and llmcpu
-CMakePresets.json            `release` / `debug` presets
-dd.ps1                       Windows dev driver: run / test / download
-.github/workflows/           CI: linux.yml, windows.yml
-docs/design.md               how it works — keep this current
-docs/models.md               per-model measured speed / footprint / what won't load
-docs/llmcpu-diagram.py       draws llmcpu-diagram.png, the README figure (Python + Pillow)
-docs/llmcpu-demo.py          records a real chat (Linux/WSL) and renders ncc-prompt.gif, the README animation
-src/libllmcpu/               model/runtime, tokenizer/session, GGUF, kernels, JIT, OS abstraction
-src/appllmcpu/               CLI, chat + translate, embeddings, model picker/downloader, UI/platform, tests
-examples/                    plain-C consumers of the public API: minimal.c, embed.c, function_call.c
-cmake/                       CMake package config and dd project command
-models/                      weight files (.gguf)
-build/                       CMake trees, one per host+preset (gitignored)
-exe/                         app output (llmcpu(.exe), llmcpu-d(.exe))
-```
+**OS isolation:** no `windows.h`, `<intrin.h>`, `<sys/mman.h>`, `<unistd.h>`
+etc. outside `src/libllmcpu/sys_win.cpp` / `sys_linux.cpp` and
+`src/libmlp/system.cpp`. New OS functionality for llmcpu goes through a `sys_*`
+function declared in `sys.h` and implemented in both backends.
 
-**OS isolation rule:** no `windows.h`, `<intrin.h>`, `<sys/mman.h>`,
-`<unistd.h>` etc. outside `src/libllmcpu/sys_win.cpp` /
-`src/libllmcpu/sys_linux.cpp`. New OS functionality goes through a new
-`sys_*` function declared in `src/libllmcpu/sys.h` and implemented in both
-backends.
+**Source lists are explicit:** a new `.cpp` does nothing until it is listed in
+`CMakeLists.txt`.
 
-**New source files must be added to the appropriate explicit source list in
-`CMakeLists.txt`** — a new `.cpp` silently does nothing until it is listed.
+## llmcpu
 
-**No computation graph.** `src/libllmcpu/model.cpp` calls kernels directly. Do
-not add a graph or op-dispatch layer without a concrete need.
-
-## CLI conventions
+### CLI conventions
 
 The executable is one mode-dispatched app. Bare `llmcpu` searches `./models`,
 `$HOME/.lmstudio/models` and `$HOME/models`; it uses the only model found or
@@ -69,7 +79,9 @@ Sampling defaults to temperature 0.7, top-k 40, top-p 0.95 and min-p 0.05;
 temperature zero selects greedy decoding. `-n` defaults to zero (generate
 until end-of-turn or context full).
 
-- `llmcpu --download [NAME]` — choose from the catalogue or download a named entry.
+- `llmcpu --download [NAME]` — choose from the catalogue
+  (`src/appllmcpu/model_catalog.def`) or download a named entry; `dd download`
+  runs it.
 - `llmcpu --list-models` — list discovered local GGUF files.
 - `llmcpu --test` — run all self-tests; tests live in `src/appllmcpu/tests.cpp`.
 - `--translate FROM:TO` — translate each message (TranslateGemma's prompt; any
@@ -94,8 +106,6 @@ Quantization belongs to `libllmcpu`'s model loader. Callers select a
 `llmcpu_weight_format` in `llmcpu_model_params`; no app code should add a separate
 quantization pass.
 
-### Chat app
-
 The app's REPL is implemented in `src/appllmcpu/chat.cpp`. The console,
 interrupt, and download code is native, so it lives in
 `src/libllmcpu/sys_win.cpp` / `sys_linux.cpp`; `src/appllmcpu/platform.cpp`
@@ -109,17 +119,17 @@ contract and its UTF-8 callback guarantee intact. Drafters (`mtp-*`) are
 catalogue entries but stay out of the first-run menu: they cannot run on
 their own.
 
-## Tests (`src/appllmcpu/tests.cpp`)
+### Tests (`src/appllmcpu/tests.cpp`)
 
 - Single translation unit. No framework. Plain functions returning `bool`, collected in a static array, run sequentially.
-- Each test prints `[PASS]` / `[FAIL] reason` with a stable name. Final line: `llmcpu: N passed, M failed`. Exit code = number of failures.
+- Each test prints `[PASS]` / `[FAIL] reason` with a stable name. Final line: `llmcpu: N passed, M failed`. Exit code = number of failures. CTest runs it as `llmcpu-selftest`, with the temporary directory inside the build tree.
 - Cover both app-level helpers and JIT/SIMD primitives (allocator, emitter encodings, dot/gemv numerical equivalence to a scalar reference, gelu/softmax/layernorm/rmsnorm/swiglu/rope/softcap, bf16-W and Q8_0-W gemv, three-token batch gemvs bit-identical to single-vector ones, Q8_0/legacy/K-quant dequant, both embedding-row lookups, MoE top-k, attention spans, blocked attention with F32/BF16 K/V, sliding-window rings and parallel decode attention, embedding pooling, the tokenizer's user-defined tokens, pre-tokenizer splits and chat-format detection, chat turns with thinking on and off and the split of a reply into reasoning and answer, the Gated DeltaNet kernels, and a synthetic Qwen3.5 model's batching and recurrent-state handling).
 - JIT numerical tests compare against a scalar reference within a relative tolerance (start at `1e-4`); FMA rounding will differ from naive scalar order — that is expected, not a bug.
-- Tests must not require model files. Generate synthetic inputs (a tiny GGUF in the temp directory is fine).
+- Tests must not require model files. Generate synthetic inputs (a tiny GGUF in the temp directory, removed afterwards, is fine).
 
 Current test count: **63 tests, all passing**.
 
-## Design invariants worth restating
+### Design invariants worth restating
 
 These are the ones most easily broken by a well-meaning change. The reasoning
 behind each lives in [docs/design.md](docs/design.md).
@@ -166,7 +176,9 @@ behind each lives in [docs/design.md](docs/design.md).
   kernels follow their 1-row kernel's operation order exactly, and
   attention works in 256-key blocks aligned to absolute positions, merged
   in order, whichever thread or path runs them. A "faster" reduction order
-  in either breaks MTP; keep the `memcmp` tests.
+  in either breaks MTP; keep the `memcmp` tests. For the same reason
+  libllmcpu is built without fast-math, which licenses the compiler to
+  reorder reductions.
 - **Moving `cur_pos` back goes through `model_kv_rewind`.** A sliding
   layer's buffer is a ring of `round_up(window + n_batch, 256)` rows, so
   keys more than `max_rewind` behind `kv_written` are gone; when the
@@ -189,7 +201,7 @@ behind each lives in [docs/design.md](docs/design.md).
   containers and other headers' inline functions out of it (the linker may
   keep their AVX-compiled copies), and keep `/GL` off libllmcpu.
 
-## Runtime (`src/libllmcpu/runtime.cpp` / `runtime.h`)
+### Runtime (`src/libllmcpu/runtime.cpp` / `runtime.h`)
 
 The assert handler, dtype table, tensor descriptors and sizes, timers, and the
 `--perf` phase profiler. Nothing else: errors and logging live in
@@ -201,7 +213,7 @@ Model-owned tensor descriptors live in `llmcpu_model::tensors`; their weight
 bytes live in the GGUF mapping or in model-owned decode buffers. Preserve that
 ownership split.
 
-## JIT design rules
+### JIT design rules
 
 Full detail (kernel list, encodings, W^X pool, cache) is in
 [docs/design.md §4](docs/design.md#4-the-jit). The rules for changing it:
@@ -213,97 +225,73 @@ Full detail (kernel list, encodings, W^X pool, cache) is in
 - **Fallback:** anything off the JIT fast path runs through the scalar tail in the corresponding `nn_ops.cpp` wrapper. Keep that tail correct — it is what the tests compare against.
 - Add a numerical test against a scalar reference for every new kernel.
 
-## Before claiming a performance win
+### Before claiming a performance win
 
 Decode is DRAM-bandwidth bound (see
 [docs/design.md §7](docs/design.md#7-profiler)). Run `--perf` before and
 after and compare the effective GB/s per phase, not just wall time. A change
 that removes instructions without removing bytes read will measure as noise.
 
-## Build & run (reference)
+## mlp
 
-One CMake + Ninja build for both platforms. Presets `release` and `debug`;
-both write their binary to `exe/`, and the build trees are kept apart per
-host OS (`build/Windows-release`, `build/Linux-debug`, …) so a Windows and a
-WSL build of the same tree can coexist.
+- **mlp.h owns the contract**; docs/mlp.md explains it. Keep the two in step,
+  and keep price-app's uses working: its adapter (`src/mlp_adapter.cpp`) and
+  `tests/network.cpp` must still print `network checks passed` against a
+  changed mlp. Build them against your tree before claiming a change is safe.
+- **Every failure is a status, nothing throws across the API**, and a failed
+  call leaves the caller's model and `*model` out-parameters as they were.
+- **Backward sums, step means.** `mlp_backward` adds per-sample gradients;
+  `mlp_step` divides by every sample since the last step, clips the mean's
+  global L2 norm, then applies the optimizer. Adam's bias corrections are
+  running products saved in the checkpoint.
+- **Tests (`tests/mlp_tests.cpp`)** go through the C API alone, with synthetic
+  networks: finite differences, hand-worked optimizer steps, clipping, the
+  batch mean, checkpoints and their corruption, seeds and the golden bits.
+  Each prints `[PASS]` / `[FAIL] name : reason`; the final line is
+  `mlp: N passed, M failed`. Checkpoints go in the scratch folder CTest gives
+  it, removed at the end.
+- **The example** keeps printing `[EPOCH ...]` and
+  `[EVALUATION] [LOSS x] [ACCURACY c out of n]`: its CTest checks read them.
+  Its defaults come from docs/mlp.md §9; read that before tuning, and judge a
+  gain over several `--seed` values - a single run varies by about ±65.
 
-```bash
-cmake --preset release && cmake --build --preset release   # -> exe/llmcpu[.exe]
-cmake --preset debug   && cmake --build --preset debug     # -> exe/llmcpu-d[.exe]
-ctest --preset debug                                       # runs --test
+## Verifying a change
+
+```pwsh
+.\dd.ps1 test               # Debug and Release: llmcpu, mlp and the example's checks (./dd test on Linux)
+.\dd.ps1 test-debug -R mlp  # extra arguments go to ctest
+.\exe\llmcpu-d.exe --test   # llmcpu's tests alone, with their names
 ```
 
-`dd.ps1` is the Windows dev driver — it enters the VS x64 environment (Ninja
-calls `cl.exe` directly, so this is required) before invoking CMake:
+Done means both configurations pass on Windows with no warning at MSVC's
+`/W4`, and `./dd test` passes with no warning from GCC's `-Wall -Wextra` (in
+WSL: `wsl -d Ubuntu --cd /mnt/c/code/apps/libnncpu -- ./dd test`). Read the
+test counts, not just the exit code. With a Debug build present, run the
+Clang Static Analyzer and clang-tidy from the workspace folder:
 
-```powershell
-.\dd.ps1 build                        # build Debug and Release
-.\dd.ps1 test                         # build, then run the self-tests
-.\dd.ps1 run -- --help                # run llmcpu with arguments (stdin is closed)
-.\dd.ps1 download --dry-run           # list the downloadable models
-.\dd.ps1 download --name all --yes    # fetch them all into .\models
+```pwsh
+pwsh -NoProfile -File tools\analyze.ps1 -Project libnncpu -ClangTidy <clang-tidy.exe>
+pwsh -NoProfile -File tools\analyze.ps1 -Project libnncpu -ClangTidy <clang-tidy.exe> -Tidy
 ```
 
-### Windows (raw CMake)
+Both must report 0 diagnostics; fix the code, or for a genuine false positive
+add a narrow `// NOLINT(<check>)` with the reason. They read
+[.csa.psd1](.csa.psd1) and every file in the working tree Git does not ignore,
+committed or not.
 
-Run from a **x64 Native Tools Command Prompt** or a VS Developer PowerShell:
+Also: after changing a kernel, run `--perf` on a real model before and after,
+interleaved; after changing mlp's numerics, retrain the example and update
+docs/mlp.md §8.
 
-```powershell
-cmake --preset debug
-cmake --build --preset debug
-.\exe\llmcpu-d.exe --test
-```
+## Style
 
-### Linux / WSL
-
-```bash
-sudo apt-get install -y cmake ninja-build g++
-cmake --preset debug && cmake --build --preset debug
-./exe/llmcpu-d --test
-```
-
-CI (`.github/workflows/linux.yml`, `windows.yml`) builds both presets and
-runs `--test` on every push and PR to `master`; the Linux job also builds
-the C examples so `llmcpu.h` stays valid C. Keep both green.
-
-## House style
-
-- C++20, exceptions allowed but not used in hot paths.
-- **Asserts:** use `LLMCPU_ASSERT(expr)` from `runtime.h`. It prints `llmcpu: ASSERT failed: <expr> at <file>:<line>` to stderr and exits via `std::_Exit` — no modal message box. Plain `assert(...)` is acceptable inside the emitters for build-time invariants but `LLMCPU_ASSERT` is preferred in any new runtime / op code.
-- Tabs for indentation in existing files (matches current code); do not reformat unrelated lines.
-- New files: same brace style as `main.cpp` (Allman, tabs).
-- No new dependencies without an explicit ask. The project must build with only MSVC + the Windows SDK on Windows, and only g++/clang + libstdc++ on Linux.
-- Do not add docstrings, comments, or refactors to code you are not otherwise changing.
-- When concatenating C/C++ files on Windows, strip any 0x1A (Ctrl+Z) bytes — MSVC treats them as EOF in text mode.
+- C++23, C17 for the C examples. Tabs, Allman braces, 120 columns:
+  `.\dd.ps1 fmt` applies `.clang-format` (it needs clang-format on the PATH -
+  Visual Studio ships one in `VC\Tools\Llvm\x64\bin`). `SortIncludes` is off;
+  keep includes in their order.
+- snake_case. A short comment atop every file says what it holds; comments
+  only where the code needs explaining, saying why.
+- **Asserts in llmcpu:** use `LLMCPU_ASSERT(expr)` from `runtime.h`. It prints `llmcpu: ASSERT failed: <expr> at <file>:<line>` to stderr and exits via `std::_Exit` — no modal message box. Plain `assert(...)` is acceptable inside the emitters for build-time invariants.
+- Exceptions are allowed but not used in hot paths, and never cross a C API.
 - Standard-library portability: explicitly include `<cstddef>` for `size_t`, `<cstring>` for `memcpy`/`memset`, `<cmath>` for math — don't rely on transitive includes that happen to work on MSVC.
-
-## dd build system
-
-This repository vendors the [dd](https://github.com/ZacWalk/dd) build driver as
-plain upstream files: `dd.ps1` plus `.dd/`, with hashes recorded in
-[docs/dd-upstream.json](docs/dd-upstream.json). Project settings live in
-`dd.psd1`, dependency pins live in `cmake/dd-dependencies.json` with
-`dependencies.owner = 'dd'`, and `.\dd.ps1 commands --json` lists llmcpu's
-project-specific commands. dd's
-[two modes](https://github.com/ZacWalk/dd/blob/main/docs/mcp.md#two-modes)
-and [commands](https://github.com/ZacWalk/dd/blob/main/docs/cli.md#commands)
-are documented in its own repository.
-
-For normal verification:
-
-```pwsh
-.\dd.ps1 doctor --json
-.\dd.ps1 build
-.\dd.ps1 test --label llmcpu
-```
-
-### Project commands
-
-`dd download` fetches GGUF weight files into `./models`. It declares
-`effects = 'write'`, so dd requires an explicit opt-in:
-
-```pwsh
-.\dd.ps1 download --dry-run              # list the known models
-.\dd.ps1 download --name all --dry-run   # plan a fetch
-.\dd.ps1 download --name gemma-3-1b-q6k --yes
-```
+- When concatenating C/C++ files on Windows, strip any 0x1A (Ctrl+Z) bytes — MSVC treats them as EOF in text mode.

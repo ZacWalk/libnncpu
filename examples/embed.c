@@ -27,11 +27,11 @@ static const char* const k_documents[] = {
 static bool embed(const llmcpu_model* model, const char* prefix, const char* text, float* out, int n)
 {
 	const size_t a = strlen(prefix), b = strlen(text);
-	char* full = (char*)malloc(a + b);
+	char* full = (char*)malloc(a + b + 1);
 	bool ok;
 	if (!full) return false;
-	memcpy(full, prefix, a);
-	memcpy(full + a, text, b);
+	memcpy(full, prefix, a + 1); /* each with its terminator, the first overwritten by the second string */
+	memcpy(full + a, text, b + 1);
 	ok = llmcpu_embed(model, full, a + b, out, n) == LLMCPU_OK;
 	free(full);
 	return ok;

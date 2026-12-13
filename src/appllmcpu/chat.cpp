@@ -22,9 +22,9 @@ namespace
 
 	struct stream
 	{
-		bool flush_each = false; // a person is watching: show every token at once
-		bool line_open = false; // the reply so far does not end in a newline
-		bool thinking = false; // reasoning is on screen, and the answer has not started
+		bool flush_each = false;   // a person is watching: show every token at once
+		bool line_open = false;    // the reply so far does not end in a newline
+		bool thinking = false;     // reasoning is on screen, and the answer has not started
 		bool thought_open = false; // ...and the reasoning does not end in a newline
 	};
 
@@ -63,7 +63,10 @@ namespace
 		return true;
 	}
 
-	void cancel(void* session) { llmcpu_session_cancel(static_cast<llmcpu_session*>(session)); }
+	void cancel(void* session)
+	{
+		llmcpu_session_cancel(static_cast<llmcpu_session*>(session));
+	}
 
 	// What a message becomes: a chat turn, or with both languages set, a
 	// request to translate it.
@@ -99,8 +102,8 @@ namespace
 		auto once = [&]
 		{
 			return mode.translating()
-				       ? llmcpu_session_translate(s, message.c_str(), mode.from.c_str(), mode.to.c_str(), &gp, &r)
-				       : llmcpu_session_chat(s, message.c_str(), &gp, &r);
+			           ? llmcpu_session_translate(s, message.c_str(), mode.from.c_str(), mode.to.c_str(), &gp, &r)
+			           : llmcpu_session_chat(s, message.c_str(), &gp, &r);
 		};
 		llmcpu_status st = once();
 		if (st == LLMCPU_ERR_CONTEXT_FULL && llmcpu_session_n_past(s) > 0)
@@ -165,12 +168,12 @@ namespace
 	void print_help()
 	{
 		ui_info("Commands:\n"
-			"  /reset            forget the conversation and start a new one\n"
-			"  /translate EN:DE  translate each message from one language to another\n"
-			"  /translate off    chat again\n"
-			"  /exit             quit (so do Ctrl-D, or Ctrl-Z then Enter on Windows)\n"
-			"  /help             this list\n"
-			"Ctrl-C stops a reply that is being written.");
+		        "  /reset            forget the conversation and start a new one\n"
+		        "  /translate EN:DE  translate each message from one language to another\n"
+		        "  /translate off    chat again\n"
+		        "  /exit             quit (so do Ctrl-D, or Ctrl-Z then Enter on Windows)\n"
+		        "  /help             this list\n"
+		        "Ctrl-C stops a reply that is being written.");
 	}
 
 	// Strip surrounding blanks.
@@ -292,9 +295,9 @@ int run_chat(const app_options& o)
 	}
 	else
 	{
-		ui_info("%s%s%s (%s, %d layers, %s weights) - %d threads, %d-token context%s%s%s",
-		        ui_bold(), info.name, ui_reset(), info.architecture, info.n_layer, weights_name(info.weights),
-		        llmcpu_num_threads(), llmcpu_session_n_ctx(session), o.think && info.has_thinking ? ", thinking" : "",
+		ui_info("%s%s%s (%s, %d layers, %s weights) - %d threads, %d-token context%s%s%s", ui_bold(), info.name,
+		        ui_reset(), info.architecture, info.n_layer, weights_name(info.weights), llmcpu_num_threads(),
+		        llmcpu_session_n_ctx(session), o.think && info.has_thinking ? ", thinking" : "",
 		        draft ? ", drafting with " : "", draft ? file_name(draft_path).c_str() : "");
 		if (mode.translating())
 			ui_info("Each message is translated from %s to %s; /translate off to chat instead.", mode.from.c_str(),
@@ -354,8 +357,7 @@ int run_chat(const app_options& o)
 				else if (parse_language_pair(arg, mode.from, mode.to))
 					ui_info("%s(translating from %s to %s)%s", ui_dim(), mode.from.c_str(), mode.to.c_str(),
 					        ui_reset());
-				else
-					ui_info("Use /translate FROM:TO with language codes, e.g. /translate en:de, or /translate off.");
+				else ui_info("Use /translate FROM:TO with language codes, e.g. /translate en:de, or /translate off.");
 				continue;
 			}
 			if (msg[0] == '/' && msg.find(' ') == std::string::npos)

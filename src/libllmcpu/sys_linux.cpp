@@ -76,10 +76,20 @@ void sys_init_console()
 	g_color = isatty(STDOUT_FILENO) && term && std::strcmp(term, "dumb") != 0 && !std::getenv("NO_COLOR");
 }
 
-void sys_init_crash_handlers() {}
-void sys_utf8_args(int&, char**&) {}
-bool sys_is_terminal(const sys_stream stream) { return isatty(static_cast<int>(stream)) != 0; }
-bool sys_console_color() { return g_color; }
+void sys_init_crash_handlers()
+{
+}
+void sys_utf8_args(int&, char**&)
+{
+}
+bool sys_is_terminal(const sys_stream stream)
+{
+	return isatty(static_cast<int>(stream)) != 0;
+}
+bool sys_console_color()
+{
+	return g_color;
+}
 
 bool sys_read_line(std::string& line)
 {
@@ -106,15 +116,13 @@ void sys_install_interrupt_handler(bool (*on_interrupt)())
 bool sys_download(const std::string& url, const std::string& dest, const uint64_t total,
                   const sys_progress_callback progress, void* user, std::string& error)
 {
-	pid_t pid = spawn({"curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
-	                   "--continue-at", "-", "--output", dest, url});
-	if (pid < 0 && errno == ENOENT)
-		pid = spawn({"wget", "--quiet", "--continue", "--output-document", dest, url});
+	pid_t pid = spawn({"curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3", "--continue-at", "-",
+	                   "--output", dest, url});
+	if (pid < 0 && errno == ENOENT) pid = spawn({"wget", "--quiet", "--continue", "--output-document", dest, url});
 	if (pid < 0)
 	{
-		error = (errno == ENOENT)
-			        ? "downloading needs curl or wget; install one, or fetch the file yourself"
-			        : std::string("cannot start curl: ") + std::strerror(errno);
+		error = (errno == ENOENT) ? "downloading needs curl or wget; install one, or fetch the file yourself"
+		                          : std::string("cannot start curl: ") + std::strerror(errno);
 		return false;
 	}
 
@@ -145,8 +153,7 @@ bool sys_download(const std::string& url, const std::string& dest, const uint64_
 	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return true;
 	if (WIFEXITED(status))
 		error = "the download failed (downloader exit code " + std::to_string(WEXITSTATUS(status)) + ")";
-	else
-		error = "the download was interrupted";
+	else error = "the download was interrupted";
 	return false;
 }
 
@@ -174,13 +181,18 @@ size_t sys_page_size()
 
 void* sys_alloc_exec_pages(size_t bytes)
 {
-	void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
-	               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	return p == MAP_FAILED ? nullptr : p;
 }
 
-bool sys_protect_rw(void* p, size_t bytes) { return mprotect(p, bytes, PROT_READ | PROT_WRITE) == 0; }
-bool sys_protect_rx(void* p, size_t bytes) { return mprotect(p, bytes, PROT_READ | PROT_EXEC) == 0; }
+bool sys_protect_rw(void* p, size_t bytes)
+{
+	return mprotect(p, bytes, PROT_READ | PROT_WRITE) == 0;
+}
+bool sys_protect_rx(void* p, size_t bytes)
+{
+	return mprotect(p, bytes, PROT_READ | PROT_EXEC) == 0;
+}
 
 void sys_free_exec_pages(void* p, size_t bytes)
 {
@@ -203,8 +215,7 @@ bool sys_mmap_file_ro(const char* path, sys_mmap& out)
 	out = {};
 
 	const int fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return llmcpu_fail(LLMCPU_ERR_IO, "cannot open '%s': %s", path, std::strerror(errno));
+	if (fd < 0) return llmcpu_fail(LLMCPU_ERR_IO, "cannot open '%s': %s", path, std::strerror(errno));
 
 	struct stat st{};
 	if (fstat(fd, &st) != 0)
@@ -275,8 +286,7 @@ void sys_cpuid(int regs[4], int leaf)
 void sys_cpuidex(int regs[4], int leaf, int sub)
 {
 	unsigned int a = 0, b = 0, c = 0, d = 0;
-	__cpuid_count(static_cast<unsigned int>(leaf),
-	              static_cast<unsigned int>(sub), a, b, c, d);
+	__cpuid_count(static_cast<unsigned int>(leaf), static_cast<unsigned int>(sub), a, b, c, d);
 	regs[0] = static_cast<int>(a);
 	regs[1] = static_cast<int>(b);
 	regs[2] = static_cast<int>(c);

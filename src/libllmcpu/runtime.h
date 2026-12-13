@@ -121,7 +121,7 @@ struct llmcpu_tensor
 {
 	llmcpu_type type;
 	int n_dims;
-	int ne[LLMCPU_MAX_DIMS]; // shape (ne[0] = fastest-varying)
+	int ne[LLMCPU_MAX_DIMS];    // shape (ne[0] = fastest-varying)
 	size_t nb[LLMCPU_MAX_DIMS]; // strides in bytes
 	void* data;
 };
@@ -146,38 +146,41 @@ int64_t llmcpu_time_ns(); // monotonic nanoseconds
 // is declared in llmcpu.h.
 enum llmcpu_perf_slot
 {
-	LLMCPU_PERF_EMBED = 0, // token embedding row lookup
-	LLMCPU_PERF_PLE_PREP, // per-layer-input embedding table + projection
-	LLMCPU_PERF_NORM, // RMSNorm + gamma (all sites)
-	LLMCPU_PERF_ATTN_QKV, // Q/K/V projections
-	LLMCPU_PERF_ATTN_ROPE, // per-head Q/K norms + RoPE
-	LLMCPU_PERF_ATTN_CORE, // Q.K scores + fused softmax*V
-	LLMCPU_PERF_ATTN_OUT, // attention output projection
-	LLMCPU_PERF_DN_PROJ, // Gated DeltaNet input projections (q/k/v, output gate, decay, write strength)
-	LLMCPU_PERF_DN_CORE, // Gated DeltaNet convolution, delta-rule recurrence and gated norm
-	LLMCPU_PERF_DN_OUT, // Gated DeltaNet output projection
+	LLMCPU_PERF_EMBED = 0,   // token embedding row lookup
+	LLMCPU_PERF_PLE_PREP,    // per-layer-input embedding table + projection
+	LLMCPU_PERF_NORM,        // RMSNorm + gamma (all sites)
+	LLMCPU_PERF_ATTN_QKV,    // Q/K/V projections
+	LLMCPU_PERF_ATTN_ROPE,   // per-head Q/K norms + RoPE
+	LLMCPU_PERF_ATTN_CORE,   // Q.K scores + fused softmax*V
+	LLMCPU_PERF_ATTN_OUT,    // attention output projection
+	LLMCPU_PERF_DN_PROJ,     // Gated DeltaNet input projections (q/k/v, output gate, decay, write strength)
+	LLMCPU_PERF_DN_CORE,     // Gated DeltaNet convolution, delta-rule recurrence and gated norm
+	LLMCPU_PERF_DN_OUT,      // Gated DeltaNet output projection
 	LLMCPU_PERF_FFN_GATE_UP, // gate + up projections
-	LLMCPU_PERF_FFN_ACT, // gelu(gate)*up / swiglu
-	LLMCPU_PERF_FFN_DOWN, // down projection
-	LLMCPU_PERF_MOE_ROUTE, // mixture-of-experts router + top-k
+	LLMCPU_PERF_FFN_ACT,     // gelu(gate)*up / swiglu
+	LLMCPU_PERF_FFN_DOWN,    // down projection
+	LLMCPU_PERF_MOE_ROUTE,   // mixture-of-experts router + top-k
 	LLMCPU_PERF_MOE_EXPERTS, // the chosen experts' gated MLPs
-	LLMCPU_PERF_PLE_LAYER, // per-layer inp_gate + proj
-	LLMCPU_PERF_LM_HEAD, // final logits projection (+ argmax)
-	LLMCPU_PERF_DRAFT, // MTP draft steps, whole (the drafter's own phases are not split out)
+	LLMCPU_PERF_PLE_LAYER,   // per-layer inp_gate + proj
+	LLMCPU_PERF_LM_HEAD,     // final logits projection (+ argmax)
+	LLMCPU_PERF_DRAFT,       // MTP draft steps, whole (the drafter's own phases are not split out)
 	LLMCPU_PERF_COUNT,
 };
 
 extern bool g_llmcpu_perf_on;
 
-inline bool llmcpu_perf_enabled() { return g_llmcpu_perf_on; }
+inline bool llmcpu_perf_enabled()
+{
+	return g_llmcpu_perf_on;
+}
 void llmcpu_perf_add(llmcpu_perf_slot slot, int64_t ns, uint64_t bytes);
 
 // RAII scope. `bytes` is the weight/activation traffic attributed to the
 // scope, used to derive an effective bandwidth in the report.
 struct llmcpu_perf_scope
 {
-	explicit llmcpu_perf_scope(const llmcpu_perf_slot s, const uint64_t bytes = 0)
-		: slot_(s), bytes_(bytes), t0_(g_llmcpu_perf_on ? llmcpu_time_ns() : 0)
+	explicit llmcpu_perf_scope(const llmcpu_perf_slot s, const uint64_t bytes = 0) :
+		slot_(s), bytes_(bytes), t0_(g_llmcpu_perf_on ? llmcpu_time_ns() : 0)
 	{
 	}
 

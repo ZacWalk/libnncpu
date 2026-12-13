@@ -37,8 +37,8 @@ struct gguf_value
 
 	// scalar storage (whichever matches `type`)
 	uint64_t u64; // also used for u8/u16/u32/bool
-	int64_t i64; // also used for i8/i16/i32
-	double f64; // also used for f32
+	int64_t i64;  // also used for i8/i16/i32
+	double f64;   // also used for f32
 	std::string str;
 
 	// array storage (when type == GGUF_TYPE_ARRAY)
@@ -66,7 +66,7 @@ struct gguf_file
 	uint32_t version = 0;
 	uint64_t tensor_count = 0;
 	uint64_t kv_count = 0;
-	uint64_t alignment = 32; // from general.alignment, default 32
+	uint64_t alignment = 32;  // from general.alignment, default 32
 	uint64_t data_offset = 0; // absolute file offset of the tensor data block
 	std::vector<gguf_kv> kv;
 	std::vector<gguf_tensor_info> tensors;
@@ -74,7 +74,7 @@ struct gguf_file
 	// Set by gguf_mmap(); zero/null after gguf_load() or gguf_unmap().
 	sys_mmap mapping{};
 	const uint8_t* mapped_base = nullptr; // == mapping.base, kept for convenience
-	uint64_t mapped_size = 0; // == mapping.size
+	uint64_t mapped_size = 0;             // == mapping.size
 };
 
 // Map `path` (UTF-8) read-only and parse the header into `out`. The mapping

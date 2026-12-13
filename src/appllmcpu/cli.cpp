@@ -44,18 +44,45 @@ namespace
 
 	// Options that take a value, short and long spellings.
 	const char* const k_value_options[] = {
-		"-m", "--model", "-p", "--prompt", "-sys", "--system", "-n", "--n_predict", "--n-predict",
-		"-c", "--ctx-size", "--ctx_size", "-t", "--threads", "--temp", "--top_k", "--top-k",
-		"--top_p", "--top-p", "--min_p", "--min-p", "-s", "--seed", "-b", "--batch_size",
-		"--translate", "--task", "--dim", "--draft", "-md", "--model-draft", "--draft-n",
+		"-m",
+		"--model",
+		"-p",
+		"--prompt",
+		"-sys",
+		"--system",
+		"-n",
+		"--n_predict",
+		"--n-predict",
+		"-c",
+		"--ctx-size",
+		"--ctx_size",
+		"-t",
+		"--threads",
+		"--temp",
+		"--top_k",
+		"--top-k",
+		"--top_p",
+		"--top-p",
+		"--min_p",
+		"--min-p",
+		"-s",
+		"--seed",
+		"-b",
+		"--batch_size",
+		"--translate",
+		"--task",
+		"--dim",
+		"--draft",
+		"-md",
+		"--model-draft",
+		"--draft-n",
 	};
 
 	const char* const k_flags[] = {
 		"--bf16", "--q8", "--q4", "--perf", "-v", "--verbose", "-y", "--yes", "--no-draft", "--kv-f32", "--think",
 	};
 
-	template <size_t N>
-	bool in(const char* const (&list)[N], const std::string_view a)
+	template <size_t N> bool in(const char* const (&list)[N], const std::string_view a)
 	{
 		for (const char* s : list)
 			if (a == s) return true;
@@ -114,8 +141,8 @@ namespace
 bool parse_language_pair(const std::string& pair, std::string& from, std::string& to)
 {
 	const size_t colon = pair.find(':');
-	if (colon == std::string::npos || colon == 0 || colon + 1 >= pair.size()
-		|| pair.find(':', colon + 1) != std::string::npos)
+	if (colon == std::string::npos || colon == 0 || colon + 1 >= pair.size() ||
+	    pair.find(':', colon + 1) != std::string::npos)
 		return false;
 	from = pair.substr(0, colon);
 	to = pair.substr(colon + 1);
@@ -142,8 +169,7 @@ bool parse_options(const int argc, char** argv, app_options& o)
 			// Required arguments are taken as they come; optional ones only
 			// when they do not look like an option.
 			int taken = 0;
-			while (taken < m->max_args && i + 1 < argc
-				&& (taken < m->min_args || argv[i + 1][0] != '-'))
+			while (taken < m->max_args && i + 1 < argc && (taken < m->min_args || argv[i + 1][0] != '-'))
 			{
 				o.args.emplace_back(argv[++i]);
 				++taken;
@@ -195,13 +221,15 @@ bool parse_options(const int argc, char** argv, app_options& o)
 			else if (arg == "--translate")
 			{
 				ok = parse_language_pair(v, o.translate_from, o.translate_to);
-				if (!ok) std::fprintf(stderr, "llmcpu: %s needs two languages as FROM:TO, e.g. en:de, not '%s'\n", flag, v);
+				if (!ok)
+					std::fprintf(stderr, "llmcpu: %s needs two languages as FROM:TO, e.g. en:de, not '%s'\n", flag, v);
 			}
 			else if (arg == "--task")
 			{
 				ok = embed_task_prefix(v) != nullptr;
 				if (ok) o.task = v;
-				else std::fprintf(stderr, "llmcpu: %s needs one of %s, not '%s'\n", flag, embed_task_names().c_str(), v);
+				else
+					std::fprintf(stderr, "llmcpu: %s needs one of %s, not '%s'\n", flag, embed_task_names().c_str(), v);
 			}
 			else if (arg == "--dim") ok = parse_int(flag, v, 1, 1 << 16, o.dim);
 			else if (arg == "--draft" || arg == "-md" || arg == "--model-draft") o.draft = v;
@@ -229,72 +257,71 @@ bool parse_options(const int argc, char** argv, app_options& o)
 
 void print_usage(const char* argv0)
 {
-	std::printf(
-		"llmcpu %s - run Gemma, Llama and Qwen GGUF models on the CPU\n"
-		"\n"
-		"usage: %s [options]            pick a model (or download one) and chat\n"
-		"       %s -m MODEL -p TEXT     answer one message and exit\n"
-		"\n"
-		"model:\n"
-		"  -m, --model FILE|NAME    a .gguf file, or a name from --download's list\n"
-		"                           (default: choose from the models found)\n"
-		"  --q8                     8-bit weights in memory (default)\n"
-		"  --q4                     4-bit weights: ~1.6x faster, lower quality\n"
-		"  --bf16                   keep 16-bit weights, used straight from the file\n"
-		"  -c, --ctx-size N         context window in tokens (default: up to 4096)\n"
-		"  --kv-f32                 keep the K/V cache in F32 (default BF16: half the memory)\n"
-		"  -t, --threads N          worker threads (default: $LLMCPU_THREADS, else up to 8)\n"
-		"  --draft FILE             an MTP drafter, for faster replies (default: Gemma 4 models use\n"
-		"                           an mtp-<model>.gguf found beside them or in the model folders)\n"
-		"  --no-draft               do not use a drafter\n"
-		"  --draft-n N              most tokens the drafter guesses at a time (default 4; 2 for 26B A4B)\n"
-		"\n"
-		"chat:\n"
-		"  -p, --prompt TEXT        answer TEXT and exit; the reply goes to stdout\n"
-		"  -sys, --system TEXT      instructions for the model, given before the first message\n"
-		"  --think                  let the model reason before it answers (Gemma 4; Qwen 3, 3.5, 3.6\n"
-		"                           and 3.8): better at hard problems, much longer replies; the\n"
-		"                           reasoning is shown dimmed on stderr and fills the context too\n"
-		"  -n, --n_predict N        most tokens per reply, reasoning included (default: until the\n"
-		"                           reply ends)\n"
-		"  --temp X                 sampling temperature; 0 = always the likeliest token (default 0.7)\n"
-		"  --top-k N                sample from the N likeliest tokens; 0 = all (default 40)\n"
-		"  --top-p X                ...that make up probability X (default 0.95)\n"
-		"  --min-p X                ...each at least X times the likeliest (default 0.05)\n"
-		"  -s, --seed N             random seed, for repeatable replies (default: random)\n"
-		"  --perf                   print a per-phase timing breakdown after each reply\n"
-		"  -v, --verbose            show what the library is doing\n"
-		"  -y, --yes                download without asking\n"
-		"\n"
-		"  In the chat, /help lists commands; Ctrl-C stops a reply.\n"
-		"\n"
-		"translation:\n"
-		"  --translate FROM:TO      translate each message instead of chatting, e.g. en:de\n"
-		"                           (made for TranslateGemma; works with any chat model)\n"
-		"\n"
-		"embedding models (EmbeddingGemma):\n"
-		"  Typed lines are compared with the ones before; piped lines, or -p TEXT,\n"
-		"  print one JSON array of values per line.\n"
-		"  --task NAME              prefix for the task: %s\n"
-		"                           (default: similarity when typing, none otherwise;\n"
-		"                           query and document for search)\n"
-		"  --dim N                  keep the first N values (EmbeddingGemma: 768, 512, 256 or 128)\n"
-		"\n"
-		"modes (each runs instead of the chat):\n"
-		"  --download [NAME]        download a model (no NAME: choose from a list)\n"
-		"  --list-models            list the .gguf files llmcpu finds\n"
-		"  --test                   run the self-tests\n"
-		"  --version                print the version\n"
-		"  --gguf-info FILE         a GGUF file's metadata and tensor table\n"
-		"  --gguf-stats FILE [NAME] statistics of the F32/F16/BF16 tensors whose name holds NAME\n"
-		"  --inspect-model FILE     whether llmcpu can load FILE; --inspect-all checks every model found\n"
-		"  --gemma-info FILE, --gemma-probe FILE [ID], --gemma-forward FILE [ID],\n"
-		"  --gemma-tokenize FILE \"TEXT\", --gemma-prompt FILE \"TEXT\" [N] [CTX],\n"
-		"  --gemma-gen FILE \"ID ID ...\" [N] [CTX]\n"
-		"                           loader, tokenizer and forward-pass diagnostics (greedy)\n"
-		"  --perplexity FILE TEXTFILE [N]\n"
-		"                           how well the model predicts the first N tokens of TEXTFILE (default 512)\n"
-		"\n"
-		"Models are looked for in ./models, ~/.lmstudio/models and ~/models.\n",
-		llmcpu_version(), argv0, argv0, embed_task_names().c_str());
+	std::printf("llmcpu %s - run Gemma, Llama and Qwen GGUF models on the CPU\n"
+	            "\n"
+	            "usage: %s [options]            pick a model (or download one) and chat\n"
+	            "       %s -m MODEL -p TEXT     answer one message and exit\n"
+	            "\n"
+	            "model:\n"
+	            "  -m, --model FILE|NAME    a .gguf file, or a name from --download's list\n"
+	            "                           (default: choose from the models found)\n"
+	            "  --q8                     8-bit weights in memory (default)\n"
+	            "  --q4                     4-bit weights: ~1.6x faster, lower quality\n"
+	            "  --bf16                   keep 16-bit weights, used straight from the file\n"
+	            "  -c, --ctx-size N         context window in tokens (default: up to 4096)\n"
+	            "  --kv-f32                 keep the K/V cache in F32 (default BF16: half the memory)\n"
+	            "  -t, --threads N          worker threads (default: $LLMCPU_THREADS, else up to 8)\n"
+	            "  --draft FILE             an MTP drafter, for faster replies (default: Gemma 4 models use\n"
+	            "                           an mtp-<model>.gguf found beside them or in the model folders)\n"
+	            "  --no-draft               do not use a drafter\n"
+	            "  --draft-n N              most tokens the drafter guesses at a time (default 4; 2 for 26B A4B)\n"
+	            "\n"
+	            "chat:\n"
+	            "  -p, --prompt TEXT        answer TEXT and exit; the reply goes to stdout\n"
+	            "  -sys, --system TEXT      instructions for the model, given before the first message\n"
+	            "  --think                  let the model reason before it answers (Gemma 4; Qwen 3, 3.5, 3.6\n"
+	            "                           and 3.8): better at hard problems, much longer replies; the\n"
+	            "                           reasoning is shown dimmed on stderr and fills the context too\n"
+	            "  -n, --n_predict N        most tokens per reply, reasoning included (default: until the\n"
+	            "                           reply ends)\n"
+	            "  --temp X                 sampling temperature; 0 = always the likeliest token (default 0.7)\n"
+	            "  --top-k N                sample from the N likeliest tokens; 0 = all (default 40)\n"
+	            "  --top-p X                ...that make up probability X (default 0.95)\n"
+	            "  --min-p X                ...each at least X times the likeliest (default 0.05)\n"
+	            "  -s, --seed N             random seed, for repeatable replies (default: random)\n"
+	            "  --perf                   print a per-phase timing breakdown after each reply\n"
+	            "  -v, --verbose            show what the library is doing\n"
+	            "  -y, --yes                download without asking\n"
+	            "\n"
+	            "  In the chat, /help lists commands; Ctrl-C stops a reply.\n"
+	            "\n"
+	            "translation:\n"
+	            "  --translate FROM:TO      translate each message instead of chatting, e.g. en:de\n"
+	            "                           (made for TranslateGemma; works with any chat model)\n"
+	            "\n"
+	            "embedding models (EmbeddingGemma):\n"
+	            "  Typed lines are compared with the ones before; piped lines, or -p TEXT,\n"
+	            "  print one JSON array of values per line.\n"
+	            "  --task NAME              prefix for the task: %s\n"
+	            "                           (default: similarity when typing, none otherwise;\n"
+	            "                           query and document for search)\n"
+	            "  --dim N                  keep the first N values (EmbeddingGemma: 768, 512, 256 or 128)\n"
+	            "\n"
+	            "modes (each runs instead of the chat):\n"
+	            "  --download [NAME]        download a model (no NAME: choose from a list)\n"
+	            "  --list-models            list the .gguf files llmcpu finds\n"
+	            "  --test                   run the self-tests\n"
+	            "  --version                print the version\n"
+	            "  --gguf-info FILE         a GGUF file's metadata and tensor table\n"
+	            "  --gguf-stats FILE [NAME] statistics of the F32/F16/BF16 tensors whose name holds NAME\n"
+	            "  --inspect-model FILE     whether llmcpu can load FILE; --inspect-all checks every model found\n"
+	            "  --gemma-info FILE, --gemma-probe FILE [ID], --gemma-forward FILE [ID],\n"
+	            "  --gemma-tokenize FILE \"TEXT\", --gemma-prompt FILE \"TEXT\" [N] [CTX],\n"
+	            "  --gemma-gen FILE \"ID ID ...\" [N] [CTX]\n"
+	            "                           loader, tokenizer and forward-pass diagnostics (greedy)\n"
+	            "  --perplexity FILE TEXTFILE [N]\n"
+	            "                           how well the model predicts the first N tokens of TEXTFILE (default 512)\n"
+	            "\n"
+	            "Models are looked for in ./models, ~/.lmstudio/models and ~/models.\n",
+	            llmcpu_version(), argv0, argv0, embed_task_names().c_str());
 }

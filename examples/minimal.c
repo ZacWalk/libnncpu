@@ -57,8 +57,7 @@ int main(int argc, char** argv)
 	if (status == LLMCPU_OK)
 		fprintf(stderr, "[%d tokens at %.1f tokens/s]\n", result.n_generated,
 		        result.decode_ms > 0 ? 1000.0 * result.n_generated / result.decode_ms : 0.0);
-	else
-		fprintf(stderr, "error: %s\n", llmcpu_last_error());
+	else fprintf(stderr, "error: %s\n", llmcpu_last_error());
 
 	llmcpu_session_free(session);
 	llmcpu_model_free(model);

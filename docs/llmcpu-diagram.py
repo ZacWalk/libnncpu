@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw llmcpu-diagram.png, the architecture figure at the top of README.md.
+"""Draw llmcpu-diagram.png, the architecture figure in docs/llmcpu.md.
 
     python docs/llmcpu-diagram.py        # writes llmcpu-diagram.png in the repo root
 
@@ -442,7 +442,7 @@ def main() -> int:
     platforms = Box(side.x, 852, side.w, 321)
     c.bullets(platforms, c.panel(platforms, "Platforms"), [
         "Windows x64 with MSVC v143+; Linux x64 with g++ 10+ or clang 12+, WSL2 included.",
-        "C++20, CMake and Ninja; .\\dd.ps1 build and .\\dd.ps1 test on Windows.",
+        "C++23, CMake and Ninja; dd build and dd test on Windows and Linux.",
         "x86-64 with AVX2 and FMA; AVX-512 is never used.",
         "No third-party code: no JIT library, ML framework or BLAS.",
         "One app binary, llmcpu (llmcpu-d in Debug), built into exe/; libllmcpu is a static library.",

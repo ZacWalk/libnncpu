@@ -69,8 +69,8 @@ using sys_progress_callback = bool (*)(uint64_t done, uint64_t total, void* user
 // Windows uses WinHTTP; Linux runs curl, or wget when curl is missing. On
 // failure fills `error` ("cancelled" when `progress` stopped it) and returns
 // false.
-bool sys_download(const std::string& url, const std::string& dest, uint64_t total,
-                  sys_progress_callback progress, void* user, std::string& error);
+bool sys_download(const std::string& url, const std::string& dest, uint64_t total, sys_progress_callback progress,
+                  void* user, std::string& error);
 
 // Atomically move `source` over `destination` on the same volume, replacing
 // any existing file. On failure fills `error` and returns false.
@@ -102,7 +102,7 @@ void sys_flush_icache(const void* p, size_t bytes);
 struct sys_mmap
 {
 	const void* base = nullptr; // start of mapped region (page-aligned)
-	uint64_t size = 0; // bytes
+	uint64_t size = 0;          // bytes
 	// Opaque OS handles. Windows uses both (file + mapping HANDLE);
 	// Linux only needs the file descriptor.
 	void* handle = nullptr;
