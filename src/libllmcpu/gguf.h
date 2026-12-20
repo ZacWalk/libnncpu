@@ -1,114 +1,185 @@
-// llmcpu — minimal GGUF v2/v3 reader.
-//
-// Maps the file and parses the header, every metadata key/value pair and
-// the tensor descriptor table in place. Tensor data is never copied:
-// gguf_tensor_data() returns pointers into the mapping.
-//
-// Spec reference: https://github.com/ggml-org/ggml/blob/master/docs/gguf.md
+/* gguf.h - a GGUF v2/v3 file indexed in place: its header, each metadata key and value, and its tensor table.
+ *
+ * Reads: the whole file as the caller holds it, as a view. The index copies nothing out of the file and never writes
+ *   to it. llmcpu_gguf_measure() and llmcpu_gguf_parse() read the file once each.
+ * Writes: llmcpu_gguf_parse() writes the index records into the arena it is given, and nothing else.
+ * Lifetimes: every string and array the index returns is a view into the file, valid while the caller keeps the file
+ *   mapped, so the file must outlive the index. The index records live in the arena: valid until the arena is freed or
+ *   restored past them. The llmcpu_gguf structure is the caller's. A pointer from llmcpu_gguf_find_kv() lives as long
+ *   as the records do.
+ * Refusals are the reference reader's, so the same files are refused with the same reasons: a string over 16 MiB, an
+ *   array longer than the rest of the file can hold, more metadata values than the file's size (or 256 MiB, for a small
+ *   file) allows at 96 bytes each, arrays nested more than eight levels deep, and tensor dimensions above INT32_MAX or
+ *   a byte count that could overflow. Beyond them, as llama.cpp's loader does, a file is refused when a tensor's bytes
+ *   do not lie inside it - a download cut short - so nothing read through the index reaches past the caller's view.
+ */
 
-#pragma once
+#ifndef LLMCPU_GGUF_H
+#define LLMCPU_GGUF_H
 
-#include "sys.h"
+#include "llmcpu_base.h"
 
-#include <cstdint>
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-enum gguf_value_type : uint32_t
+/* GGUF's value types. Stored as uint32_t, so a code this build does not know is still representable. */
+typedef enum llmcpu_gguf_type
 {
-	GGUF_TYPE_UINT8 = 0,
-	GGUF_TYPE_INT8 = 1,
-	GGUF_TYPE_UINT16 = 2,
-	GGUF_TYPE_INT16 = 3,
-	GGUF_TYPE_UINT32 = 4,
-	GGUF_TYPE_INT32 = 5,
-	GGUF_TYPE_FLOAT32 = 6,
-	GGUF_TYPE_BOOL = 7,
-	GGUF_TYPE_STRING = 8,
-	GGUF_TYPE_ARRAY = 9,
-	GGUF_TYPE_UINT64 = 10,
-	GGUF_TYPE_INT64 = 11,
-	GGUF_TYPE_FLOAT64 = 12,
-};
+	LLMCPU_GGUF_TYPE_UINT8 = 0,
+	LLMCPU_GGUF_TYPE_INT8 = 1,
+	LLMCPU_GGUF_TYPE_UINT16 = 2,
+	LLMCPU_GGUF_TYPE_INT16 = 3,
+	LLMCPU_GGUF_TYPE_UINT32 = 4,
+	LLMCPU_GGUF_TYPE_INT32 = 5,
+	LLMCPU_GGUF_TYPE_FLOAT32 = 6,
+	LLMCPU_GGUF_TYPE_BOOL = 7,
+	LLMCPU_GGUF_TYPE_STRING = 8,
+	LLMCPU_GGUF_TYPE_ARRAY = 9,
+	LLMCPU_GGUF_TYPE_UINT64 = 10,
+	LLMCPU_GGUF_TYPE_INT64 = 11,
+	LLMCPU_GGUF_TYPE_FLOAT64 = 12,
+} llmcpu_gguf_type;
 
-struct gguf_value
+/* ggml's tensor types, by the codes the file uses. Codes outside this list are still read; they have no block layout
+   here. */
+typedef enum llmcpu_ggml_type
 {
-	gguf_value_type type;
+	LLMCPU_GGML_F32 = 0,
+	LLMCPU_GGML_F16 = 1,
+	LLMCPU_GGML_Q4_0 = 2,
+	LLMCPU_GGML_Q4_1 = 3,
+	LLMCPU_GGML_Q5_0 = 6,
+	LLMCPU_GGML_Q5_1 = 7,
+	LLMCPU_GGML_Q8_0 = 8,
+	LLMCPU_GGML_Q8_1 = 9,
+	LLMCPU_GGML_Q2_K = 10,
+	LLMCPU_GGML_Q3_K = 11,
+	LLMCPU_GGML_Q4_K = 12,
+	LLMCPU_GGML_Q5_K = 13,
+	LLMCPU_GGML_Q6_K = 14,
+	LLMCPU_GGML_Q8_K = 15,
+	LLMCPU_GGML_IQ2_XXS = 16,
+	LLMCPU_GGML_IQ2_XS = 17,
+	LLMCPU_GGML_IQ3_XXS = 18,
+	LLMCPU_GGML_IQ1_S = 19,
+	LLMCPU_GGML_IQ4_NL = 20,
+	LLMCPU_GGML_IQ3_S = 21,
+	LLMCPU_GGML_IQ2_S = 22,
+	LLMCPU_GGML_IQ4_XS = 23,
+	LLMCPU_GGML_I8 = 24,
+	LLMCPU_GGML_I16 = 25,
+	LLMCPU_GGML_I32 = 26,
+	LLMCPU_GGML_I64 = 27,
+	LLMCPU_GGML_F64 = 28,
+	LLMCPU_GGML_IQ1_M = 29,
+	LLMCPU_GGML_BF16 = 30,
+	LLMCPU_GGML_Q4_0_4_4 = 31,
+	LLMCPU_GGML_Q4_0_4_8 = 32,
+	LLMCPU_GGML_Q4_0_8_8 = 33,
+	LLMCPU_GGML_TQ1_0 = 34,
+	LLMCPU_GGML_TQ2_0 = 35,
+} llmcpu_ggml_type;
 
-	// scalar storage (whichever matches `type`)
-	uint64_t u64; // also used for u8/u16/u32/bool
-	int64_t i64;  // also used for i8/i16/i32
-	double f64;   // also used for f32
-	std::string str;
-
-	// array storage (when type == GGUF_TYPE_ARRAY)
-	gguf_value_type arr_type;
-	std::vector<gguf_value> arr;
-};
-
-struct gguf_kv
+/* An array value. Its elements are not copied: they are read in place, in order with a cursor, or one at a time by
+   index when they are fixed-size (llmcpu_gguf_array_at). */
+typedef struct llmcpu_gguf_array
 {
-	std::string key;
-	gguf_value value;
-};
+	uint32_t type;    /* the element type: an llmcpu_gguf_type */
+	size_t len;       /* the number of elements */
+	dd_view_u8 bytes; /* the elements' encodings, back to back, in the file; the array's header is not included */
+} llmcpu_gguf_array;
 
-struct gguf_tensor_info
+/* A decoded value. The fields its type does not use are zero: u64 holds unsigned integers and bools (0 or 1), i64
+   signed integers, f64 floats, str a string and arr an array. */
+typedef struct llmcpu_gguf_value
 {
-	std::string name;
-	uint32_t n_dims;
-	uint64_t ne[4]; // GGUF caps at 4 dims
-	uint32_t ggml_type;
-	uint64_t offset; // offset within the tensor data block
-};
+	uint32_t type; /* an llmcpu_gguf_type */
+	uint64_t u64;
+	int64_t i64;
+	double f64;
+	dd_string str;
+	llmcpu_gguf_array arr;
+} llmcpu_gguf_value;
 
-struct gguf_file
+/* Walks an array's elements in order. Start one with {arr, 0, 0}. */
+typedef struct llmcpu_gguf_cursor
 {
-	uint32_t version = 0;
-	uint64_t tensor_count = 0;
-	uint64_t kv_count = 0;
-	uint64_t alignment = 32;  // from general.alignment, default 32
-	uint64_t data_offset = 0; // absolute file offset of the tensor data block
-	std::vector<gguf_kv> kv;
-	std::vector<gguf_tensor_info> tensors;
+	llmcpu_gguf_array arr;
+	size_t index; /* the next element */
+	size_t pos;   /* the offset of the next element in arr.bytes */
+} llmcpu_gguf_cursor;
 
-	// Set by gguf_mmap(); zero/null after gguf_load() or gguf_unmap().
-	sys_mmap mapping{};
-	const uint8_t* mapped_base = nullptr; // == mapping.base, kept for convenience
-	uint64_t mapped_size = 0;             // == mapping.size
-};
+typedef struct llmcpu_gguf_kv
+{
+	dd_string key;
+	llmcpu_gguf_value value;
+} llmcpu_gguf_kv;
 
-// Map `path` (UTF-8) read-only and parse the header into `out`. The mapping
-// stays valid until gguf_unmap(); gguf_tensor_data() points into it. On
-// failure records the reason with llmcpu_fail() and returns false.
-bool gguf_mmap(const std::string& path, gguf_file& out);
-void gguf_unmap(gguf_file& out);
+typedef struct llmcpu_gguf_kv_list
+{
+	const llmcpu_gguf_kv* p;
+	size_t len;
+} llmcpu_gguf_kv_list;
 
-// Parse the header, metadata and tensor descriptors only; the file is not
-// left mapped, so gguf_tensor_data() returns nullptr afterwards.
-bool gguf_load(const std::string& path, gguf_file& out);
+typedef struct llmcpu_gguf_tensor
+{
+	dd_string name;
+	uint32_t n_dims;    /* 1 to 4 */
+	uint64_t ne[4];     /* the dimensions; those past n_dims are 1; each at most INT32_MAX */
+	uint32_t ggml_type; /* an llmcpu_ggml_type code, or another code this build does not know */
+	uint64_t offset;    /* from the start of the tensor data block */
+} llmcpu_gguf_tensor;
 
-// Ask the OS to start reading the whole mapped file into memory.
-void gguf_prefetch(const gguf_file& f);
+typedef struct llmcpu_gguf_tensor_list
+{
+	const llmcpu_gguf_tensor* p;
+	size_t len;
+} llmcpu_gguf_tensor_list;
 
-// Pointer to the start of tensor `i`'s raw bytes within the mapped data
-// block, or nullptr when the file is not mapped or the tensor's bytes do
-// not lie inside it.
-const void* gguf_tensor_data(const gguf_file& f, size_t i);
+typedef struct llmcpu_gguf
+{
+	dd_view_u8 file;      /* the whole file, as the caller holds it: not owned, and must stay mapped */
+	uint32_t version;     /* 2 or 3 */
+	uint64_t alignment;   /* general.alignment, a power of two; 32 when the file has none */
+	uint64_t data_offset; /* the file offset of the tensor data block */
+	llmcpu_gguf_kv_list kv;
+	llmcpu_gguf_tensor_list tensors;
+} llmcpu_gguf;
 
-// Find a tensor by exact name. Returns SIZE_MAX if not found.
-size_t gguf_find_tensor(const gguf_file& f, const std::string& name);
+/* The bytes llmcpu_gguf_parse() takes from its arena for a file, the alignment of each allocation included, so a block
+   sized with it holds the index. Refuses a file the parser would refuse, with the reason in `error`. */
+dd_status llmcpu_gguf_measure(dd_view_u8 file, size_t* index_bytes, dd_error* error);
 
-// Total element count for a tensor (product of all `ne`). Uses uint64
-// since some Gemma tables (e.g. per_layer_token_embd) exceed 2^31.
-uint64_t gguf_tensor_nelements(const gguf_tensor_info& t);
+/* Parses `file` into `out`, allocating the index records from `arena`. On failure `out` is unchanged and the arena is
+   restored to its state before the call. The index refers to `file`, which must outlive it. */
+dd_status llmcpu_gguf_parse(dd_view_u8 file, dd_arena* arena, llmcpu_gguf* out, dd_error* error);
 
-// Storage size in bytes (post-block-quantization aware for Q* types);
-// 0 for types this build does not know.
-uint64_t gguf_tensor_nbytes(const gguf_tensor_info& t);
+/* The first metadata value with exactly this key, or NULL when there is none. Valid as long as the index. */
+const llmcpu_gguf_value* llmcpu_gguf_find_kv(const llmcpu_gguf* g, dd_string key);
 
-// Human-readable name for a GGML tensor type code. Returns "?(<n>)" for
-// values we don't recognise.
-const char* gguf_ggml_type_name(uint32_t t);
+/* The index of the first tensor with exactly this name, or SIZE_MAX when there is none. */
+size_t llmcpu_gguf_find_tensor(const llmcpu_gguf* g, dd_string name);
 
-// Find a metadata KV by exact key. Returns nullptr if not present.
-const gguf_value* gguf_find_kv(const gguf_file& f, const std::string& key);
+/* The element at `index` of `arr` (which must be below arr.len). Fixed-size element types are read directly; other
+   element types are walked from the start, so a sequential walk should use a cursor instead. */
+llmcpu_gguf_value llmcpu_gguf_array_at(llmcpu_gguf_array arr, size_t index);
+
+/* Decodes the next element into *out; false once every element has been read. */
+bool llmcpu_gguf_cursor_next(llmcpu_gguf_cursor* cursor, llmcpu_gguf_value* out);
+
+/* The number of elements of a tensor: the product of its dimensions. */
+uint64_t llmcpu_gguf_tensor_nelements(const llmcpu_gguf_tensor* tensor);
+
+/* The storage a tensor's elements take in its ggml type, 0 for a type this build does not know. */
+uint64_t llmcpu_gguf_tensor_nbytes(const llmcpu_gguf_tensor* tensor);
+
+/* The bytes of tensor `index` in the file: its data view has p NULL when the tensor's bytes do not lie inside the
+   file. Valid as long as the file is mapped. */
+dd_view_u8 llmcpu_gguf_tensor_data(const llmcpu_gguf* g, size_t index);
+
+/* The name of a ggml type code. An unknown code is written into `scratch` as "?(<code>)", which needs at least 16
+   bytes; the returned text lives in the static name table or in `scratch`. */
+dd_string llmcpu_gguf_ggml_type_name(uint32_t type, dd_slice_u8 scratch);
+
+#endif

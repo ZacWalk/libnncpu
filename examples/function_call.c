@@ -1,104 +1,138 @@
-/* function_call.c — a function-calling round trip with FunctionGemma, in
- * plain C.
+/* function_call.c - a function-calling round trip with FunctionGemma.
  *
  *   llmcpu-function-call functiongemma-270m-it-q8_0.gguf "What's the weather in Tokyo?"
  *
- * Declares one function in the system prompt (FunctionGemma's developer
- * turn), lets the model call it, hands back a made-up result in the same
- * turn, and lets the model answer in words. Everything it uses is in llmcpu.h.
+ * Declares one function in the system prompt (FunctionGemma's developer turn), lets the model call it, hands back a
+ * made-up result in the same turn, and lets the model answer in words. The library's API is llmcpu.h;
+ * example_llmcpu.h supplies the host it runs on.
  */
 
-#include "llmcpu.h"
+#include "example_llmcpu.h"
 
-#include <stdio.h>
 #include <string.h>
 
-static const char k_declarations[] =
+static const char function_declarations[] =
 	"You are a model that can do function calling with the following functions"
 	"<start_function_declaration>declaration:get_current_weather{description:<escape>Gets the current weather "
 	"in a given location.<escape>,parameters:{properties:{location:{description:<escape>The city and state, "
 	"e.g. \"San Francisco, CA\" or \"Tokyo, JP\"<escape>,type:<escape>STRING<escape>}},"
 	"required:[<escape>location<escape>],type:<escape>OBJECT<escape>}}<end_function_declaration>";
 
-/* The reply so far, to look for a call in. */
-typedef struct
-{
-	char text[4096];
-	size_t length;
-} reply;
+/* What the function returned, in FunctionGemma's syntax. */
+static const char function_result[] = "response:get_current_weather{temperature:15,weather:<escape>sunny<escape>}"
+									  "<end_function_response>";
 
-static bool collect(const char* text, size_t length, void* user)
+enum
 {
-	reply* r = (reply*)user;
-	if (r->length + length < sizeof(r->text))
+	FUNCTION_REPLY_BYTES = 4096,
+	FUNCTION_RESPONSE_TOKENS = 256
+};
+
+/* The reply so far, to look for a call in. */
+typedef struct function_reply
+{
+	char text[FUNCTION_REPLY_BYTES];
+	size_t len;
+} function_reply;
+
+static bool collect(void* ctx, dd_string text)
+{
+	function_reply* r = (function_reply*)ctx;
+	if (text.len != 0 && r->len + text.len < sizeof r->text)
 	{
-		memcpy(r->text + r->length, text, length);
-		r->length += length;
-		r->text[r->length] = '\0';
+		memcpy(r->text + r->len, text.p, text.len);
+		r->len += text.len;
+		r->text[r->len] = '\0';
 	}
 	return true;
 }
 
-int main(int argc, char** argv)
+static void reply_clear(function_reply* r)
 {
-	llmcpu_model* model = NULL;
-	llmcpu_session* session = NULL;
-	llmcpu_session_params sp;
-	llmcpu_generate_params gen;
-	llmcpu_token tokens[256];
-	reply r;
-	int32_t n;
-	int rc = 1;
-	/* What the function returned, in FunctionGemma's syntax. */
-	const char* result = "response:get_current_weather{temperature:15,weather:<escape>sunny<escape>}"
-						 "<end_function_response>";
+	r->len = 0;
+	r->text[0] = '\0';
+}
 
-	if (argc < 3)
-	{
-		fprintf(stderr, "usage: %s FUNCTIONGEMMA.gguf \"question\"\n", argv[0]);
-		return 2;
-	}
-	if (llmcpu_model_load(argv[1], NULL, &model) != LLMCPU_OK)
-	{
-		fprintf(stderr, "cannot load %s: %s\n", argv[1], llmcpu_last_error());
-		return 1;
-	}
-	sp = llmcpu_session_default_params();
-	sp.system_prompt = k_declarations;
-	if (llmcpu_session_create(model, &sp, &session) != LLMCPU_OK) goto failed;
-
-	gen = llmcpu_generate_default_params();
+static int converse(llmcpu_session* session, const llmcpu_model* model, const char* question, dd_arena* scratch)
+{
+	llmcpu_generate_params gen = llmcpu_generate_default_params();
+	llmcpu_token tokens[FUNCTION_RESPONSE_TOKENS];
+	llmcpu_slice_token slice;
+	llmcpu_view_token prompt;
+	function_reply reply;
+	size_t count = 0;
+	dd_error error;
+	dd_status st;
+	memset(&error, 0, sizeof error);
+	slice.p = tokens;
+	slice.len = FUNCTION_RESPONSE_TOKENS;
 	gen.sampler.temperature = 0.0f; /* greedy, so the run is repeatable */
 	gen.on_text = collect;
-	gen.user = &r;
+	gen.ctx = &reply;
 
-	r.length = 0;
-	r.text[0] = '\0';
-	if (llmcpu_session_chat(session, argv[2], &gen, NULL) != LLMCPU_OK) goto failed;
-	printf("model:    %s\n", r.text);
-	if (!strstr(r.text, "<start_function_call>call:get_current_weather"))
+	reply_clear(&reply);
+	st = llmcpu_session_chat(session, dd_string_cstr(question), &gen, scratch, NULL, &error);
+	if (st != DD_OK)
 	{
-		printf("(the model answered without calling the function)\n");
-		rc = 0;
-		goto done;
+		example_print_error("the reply failed", st, &error);
+		return 1;
+	}
+	(void)printf("model:    %s\n", reply.text);
+	if (strstr(reply.text, "<start_function_call>call:get_current_weather") == NULL)
+	{
+		(void)printf("(the model answered without calling the function)\n");
+		return 0;
 	}
 
-	/* Generation stopped where the function's response belongs. Run the
-	 * function (here, pretend) and continue the same turn with its result. */
-	printf("function: %s\n", result);
-	n = llmcpu_tokenize(model, result, strlen(result), false, tokens, 256);
-	if (n < 0 || n > 256) goto failed;
-	r.length = 0;
-	r.text[0] = '\0';
-	if (llmcpu_session_generate(session, tokens, n, &gen, NULL) != LLMCPU_OK) goto failed;
-	printf("model:    %s\n", r.text);
-	rc = 0;
-	goto done;
+	/* Generation stopped where the function's response belongs. Run the function (here, pretend) and continue the
+	 * same turn with its result. */
+	(void)printf("function: %s\n", function_result);
+	st = llmcpu_tokenize(model, dd_string_cstr(function_result), false, scratch, slice, &count, &error);
+	if (st != DD_OK)
+	{
+		example_print_error("cannot tokenize the function's response", st, &error);
+		return 1;
+	}
+	prompt.p = tokens;
+	prompt.len = count;
+	reply_clear(&reply);
+	st = llmcpu_session_generate(session, prompt, &gen, NULL, &error);
+	if (st != DD_OK)
+	{
+		example_print_error("the answer failed", st, &error);
+		return 1;
+	}
+	(void)printf("model:    %s\n", reply.text);
+	return 0;
+}
 
-failed:
-	fprintf(stderr, "error: %s\n", llmcpu_last_error());
-done:
-	llmcpu_session_free(session);
-	llmcpu_model_free(model);
+static int call_function(const llmcpu_model* model, dd_arena* scratch, void* ctx)
+{
+	const dd_allocator* alloc = example_allocator();
+	llmcpu_session_config config = llmcpu_session_default_config(model);
+	llmcpu_session* session = NULL;
+	dd_error error;
+	dd_status st;
+	int rc;
+	memset(&error, 0, sizeof error);
+	config.system_prompt = dd_string_make((const uint8_t*)function_declarations, sizeof function_declarations - 1);
+	st = llmcpu_session_create(&config, alloc, &session, &error);
+	if (st != DD_OK)
+	{
+		example_print_error("cannot start a session", st, &error);
+		return 1;
+	}
+	rc = converse(session, model, (const char*)ctx, scratch);
+	llmcpu_session_destroy(session, alloc);
 	return rc;
+}
+
+int main(int argc, char** argv)
+{
+	if (argc < 3)
+	{
+		(void)fprintf(stderr, "usage: %s FUNCTIONGEMMA.gguf \"question\"\n", argv[0]);
+		return 2;
+	}
+	return example_with_model(argv[1], call_function, argv[2]);
 }

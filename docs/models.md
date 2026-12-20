@@ -1,42 +1,31 @@
 # Models
 
-What llmcpu can load, and how fast each one actually runs.
-For *why* the numbers look like this, see
-[docs/design.md](design.md) — particularly
-[the roofline](design.md#the-roofline) and
-[measured performance](design.md#8-measured-performance).
+What llmcpu loads, and how fast each model runs. [design.md](design.md) explains the numbers: the formats the weights
+are decoded into, the kernels that read them, and the batches a prompt is read in.
 
 ## What loads
 
-The loader accepts the `gemma3`, `gemma4` and `llama` architectures (chat
-and completion, including Gemma 4's 26B A4B mixture of experts, FunctionGemma
-and TranslateGemma, which are Gemma 3 fine-tunes), Qwen's dense architectures
-`qwen2` (Qwen2, Qwen2.5), `qwen3` (Qwen3, including the 2507 updates) and
-`qwen35` (Qwen 3.5, 3.6 and 3.8, including Qwen3.8-27B: hybrid Gated DeltaNet
-and attention layers), the text-embedding architectures `gemma-embedding` and
-`gemma-embedding2` (EmbeddingGemma 1 and 2), and `gemma4-assistant` — Gemma
-4's MTP drafters, which only run alongside the model they were made for. It
-reads F32 / F16 / BF16, Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0 and Q4_K / Q5_K /
-Q6_K tensors. Mixed quantizations need the 32-element formats: a row that is
-not whole 256-element K-quant blocks (a 2112- or 704-wide down projection,
-say) falls back to Q5_0 or Q8_0. Anything packed is decoded once at load time
-into llmcpu's own layout, so the *source* quantization affects load time and
-disk size, not decode speed. That rules out the `IQ*` and `UD-IQ*` files and
-the lowest `Q2_K`/`Q3_K` ones; the plain `Q4_K_M`, `Q6_K` and `Q8_0` files load.
+- **Chat and completion**: `gemma3` (Gemma 3, and its fine-tunes FunctionGemma and TranslateGemma), `gemma4` (Gemma 4,
+  the 26B A4B mixture of experts included), `llama`, and Qwen's dense architectures: `qwen2` (Qwen2.5 among them),
+  `qwen3` (Qwen3, the 2507 updates included) and `qwen35` (Qwen3.5 and Qwen3.8-27B, with Gated DeltaNet layers between
+  the attention ones).
+- **Embeddings**: `gemma-embedding` and `gemma-embedding2`, EmbeddingGemma 1 and 2, through `llmcpu_embed`.
+- **Drafters**: `gemma4-assistant`, Gemma 4's multi-token-prediction drafters, which run only beside the model they are
+  made for ([with a drafter](#with-a-drafter)).
+- **Tensor types**: the ones [the loader decodes](design.md#weights), once, into its own format. The file's type sets
+  its size on disk and the load time, not the time a token takes. The plain `Q4_K_M`, `Q6_K` and `Q8_0` files load;
+  files with `IQ*`, `Q2_K` or `Q3_K` tensors do not.
 
-`llmcpu --inspect-model <file>` will tell you whether a given file is loadable;
-`llmcpu --gemma-info <file>` prints the architecture, dimensions and the
-resident size it would occupy.
+`llmcpu --inspect-model FILE` lists a file's tensor types and says whether llmcpu supports its architecture and types,
+without loading it. `llmcpu --gemma-info FILE` loads it and prints its dimensions, its parameters and the size of its
+decoded weights.
 
-## Measured performance
+## Measured speed
 
-Release build, 8 threads, on the machine described under
-[the roofline](design.md#the-roofline) (Ryzen 9 5900XT, dual-channel
-DDR4-2400), with nothing else running. Each model decoded 32 tokens after a
-32–33-token prompt asking why the sky is blue (`--gemma-prompt`). Every model
-and format was measured in one session, in three interleaved rounds, and the
-table gives the best round. `resident` is what llmcpu holds after its load-time
-decode; decode is in ms/token. Sorted fastest first.
+These are measurements on one machine: a Ryzen 9 5900XT with dual-channel DDR4-2400, a Release build and 8 threads,
+with nothing else running. Each model reads a 32- or 33-token prompt asking why the sky is blue and decodes 32 tokens
+([timing a model](#timing-a-model)). Every model and format ran in one session, in three interleaved rounds, and the
+table gives the best round. `resident` is the size of the decoded weights; decode is in ms a token, fastest first.
 
 | model | arch | file | `--q4` resident | `--q4` decode | `--q8` resident | `--q8` decode |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -54,50 +43,25 @@ decode; decode is in ms/token. Sorted fastest first.
 | gemma-4-E4B-it | gemma4 | Q4_K_M, 4.98 GB | 4448 MB | 101.3 (9.9 tok/s) | 7562 MB | 164.8 (6.1 tok/s) |
 | Qwen3.8-27B | qwen35 | Q4_K_M, 18.97 GB | 16113 MB | 544 (1.8 tok/s) | 27324 MB | 888 (1.1 tok/s) |
 
-TranslateGemma 4B has Gemma 3 4B's shapes, so its row stands for
-`gemma-3-4b-it` too. Session-to-session drift on this machine (see
-[measuring](design.md#measuring)) is larger than most of the gaps between
-neighbouring rows, so read the table as a ranking rather than as constants.
+TranslateGemma 4B has Gemma 3 4B's shapes, so its row stands for `gemma-3-4b-it` too.
 
-Given "Rome is the capital of Italy, [...] The capital of France is", every
-model continues with Paris in Q8_0. With `--q4` all of them still do except
-the smallest: Qwen3-0.6B says Lyon, and the two 270M models wander off. The
-4-bit format's accuracy cost shows first in small models.
-
-### Measured separately
-
-Two models that were not on this machine for the run above, measured the
-same way in another session (best of 2):
-
-| model | arch | file | `--q4` resident | `--q4` decode | `--q8` resident | `--q8` decode |
-| --- | --- | --- | --- | --- | --- | --- |
-| gemma-4-26B-A4B-it | gemma4, MoE | Q4_K_M, 16.80 GB | 14.7 GB | 109.2 (9.2 tok/s) | ~27 GB | — |
-| Llama-3-8B (Finance-RAG) | llama | Q4_K_S, 4.69 GB | 4786 MB | 169.6 (5.9 tok/s) | 8137 MB | 284.6 (3.5 tok/s) |
-
-The 26B A4B holds 26B weights but reads only ~3.8B per token — the dense
-part, and the 8 of 128 experts its router picks — so it decodes about as fast
-as a 4B dense model while needing the memory of a 26B one. Use `--q4` unless
-the machine has well over 27 GB free.
+**Gemma 4 26B A4B** (gemma4, Q4_K_M, 16.80 GB), measured the same way in another session, best of 2: 14.7 GB resident
+and 109.2 ms a token (9.2 tok/s) under `--q4`, and about 25 GB resident under `--q8`. It holds 26B weights but reads,
+each token, only its dense part and the 8 of its 128 experts its router picks, so it decodes about as fast as a 4B
+dense model while needing a 26B model's memory. Use `--q4` unless the machine has well over 25 GB free.
 
 ### Qwen
 
-Every Qwen model here is checked against llama.cpp (see
-[Gated DeltaNet](design.md#gated-deltanet-qwen-35-36-38)).
-
-The Gated DeltaNet layers barely show: their state is a few megabytes per
-layer and mostly stays in cache, so the Qwen3.5 models stream their weights
-at much the same rate as the all-attention Qwen3 ones (27 against 28 GB/s at
-4B). Qwen3.8-27B is a dense 27B model and decodes like one, streaming nearly
-all 16 GB of its `--q4` weights per token; use `--q4` unless the machine has
-well over 28 GB free.
+The Gated DeltaNet layers cost little: the Qwen3.5 models stream their weights at much the same rate as the
+all-attention Qwen3 ones, 27 against 28 GB/s at 4B ([reading the table](#reading-the-table)). Qwen3.8-27B is a dense
+27B model and decodes like one, streaming nearly all of its 16 GB of `--q4` weights each token; use `--q4` unless the
+machine has well over 28 GB free. [The forward pass](design.md#the-forward-pass) says how the recurrent layers run.
 
 ### Prefill
 
-Reading a prompt costs far less per token than writing a reply, because a
-batch of 16 prompt tokens shares each pass over the weights (see
-[batching](design.md#batching)). Milliseconds per prompt token with a
-34–35-token prompt, best of 3 interleaved rounds, measured alongside the
-table above:
+Reading a prompt costs far less a token than writing a reply, because each pass over the weights serves a batch of 16
+prompt tokens ([batches](design.md#batches)). Milliseconds a prompt token, with a 34- or 35-token prompt, the best of 3
+interleaved rounds, measured with the table above:
 
 | model | `--q4` | `--q8` |
 | --- | --- | --- |
@@ -115,115 +79,108 @@ table above:
 | gemma-4-E4B-it | 36.2 | 33.3 |
 | Qwen3.8-27B | 269 | 279 |
 
-Prefill is compute-bound, so `--q4` is no faster than `--q8` here: its
-weights take as much work to widen, though fewer bytes to read.
+Prefill is bound by arithmetic, not by memory, so `--q4` is no faster than `--q8` here: its weights take as much work
+to widen, though fewer bytes to read.
 
-### With an MTP drafter
+## With a drafter
 
-Gemma 4 models use their `mtp-*.gguf` drafter automatically when it is found
-(see [speculative decoding](design.md#speculative-decoding-mtp)). The output
-is identical; only the speed changes, and it depends on how predictable the
-text is. Greedy, 120 tokens of a short story (prose) and of a Python function
-(code), each the best of 3 runs interleaved with the same model without its
-drafter; the 26B A4B row was measured the same way in a separate session:
+A Gemma 4 model uses its `mtp-*.gguf` drafter unasked when the drafter lies beside it or in a model folder, and loads
+the drafter as Q8_0; `--no-draft` turns it off, and `--draft FILE` names one. The text is the same as without it
+([speculative decoding](design.md#speculative-decoding)); only the speed changes, and that depends on how predictable
+the text is. Greedy, 120 tokens of a short story (prose) and of a Python function (code), each the best of 3 runs
+interleaved with the same model without its drafter; the 26B A4B row is measured the same way in another session:
 
-| model | prose: without → with | code: without → with | guesses kept (prose / code) |
+| model | prose: without, with | code: without, with | guesses kept, prose and code |
 | --- | --- | --- | --- |
-| gemma-4-E2B-it (Q4_K_M → Q8_0) | 11.1 → 14.8 tok/s | 11.0 → 22.8 tok/s | 62% / 58% |
-| gemma-4-26B-A4B-it (`--q4`) | ~7.5 → ~9.2 tok/s | ~7.6 → ~11.5 tok/s | 68% / 81% |
+| gemma-4-E2B-it (Q4_K_M file, Q8_0 weights) | 11.1, 14.8 tok/s | 11.0, 22.8 tok/s | 62%, 58% |
+| gemma-4-26B-A4B-it (`--q4`) | about 7.5, 9.2 tok/s | about 7.6, 11.5 tok/s | 68%, 81% |
 
-On code the drafter is confident more often, so a round checks more guesses,
-and E2B's replies come twice as fast even though a smaller share is kept.
+On code the drafter is sure of its guesses more often, so a round checks more of them, and E2B's replies come twice as
+fast though a smaller share is kept. With `-v`, the line after each reply counts the drafted tokens and those kept.
 
-On a prose prompt, llama.cpp's own MTP keeps 29% of E2B's guesses with its
-default of three guesses and no confidence cut-off; llmcpu keeps 30% under
-those settings, which is how the default cut-off of 0.7 was chosen.
+## Embedding models
 
-### Embedding models
+Timed with piped input, as the difference between a run with many inputs and a run with one, so the load cancels out;
+the best of 3 or more runs:
 
-| model | arch | out | resident | one sentence | ~1500-token text |
-| --- | --- | --- | --- | --- | --- |
-| embeddinggemma-300M (Q8_0) | gemma-embedding | 768 | ~320 MB | 14 ms | 2.4 s |
-| embeddinggemma-2 (Q8_0) | gemma-embedding2 | 768 | ~300 MB | 18 ms | 3.8 s |
+| model | arch | values | one sentence | a 1500-token text |
+| --- | --- | --- | --- | --- |
+| embeddinggemma-300M (Q8_0) | gemma-embedding | 768 | 14 ms | 2.4 s |
+| embeddinggemma-2 (Q8_0) | gemma-embedding2 | 768 | 18 ms | 3.8 s |
 
-Timed with piped input, as the difference between runs with many inputs and
-with one, so loading cancels out; best of 3 or more runs.
-
-Both match Google's published similarities and llama.cpp's vectors
-(cosine ≥ 0.9994); see [embedding models](design.md#embedding-models).
+EmbeddingGemma 300M reads texts of up to 2048 tokens, and EmbeddingGemma 2 up to 8192
+([the forward pass](design.md#the-forward-pass)).
 
 ## Reading the table
 
-Decode is bandwidth-bound, so the ranking is essentially resident bytes and
-almost nothing else. Dividing the bytes a token reads by decode time gives
-the rate the memory system is actually sustaining. That is the resident
-size, except for Qwen3.8-27B, which keeps its lm_head apart from its
-input-embedding table, so the table (0.8 GB) is only looked up:
+Decoding is bound by memory bandwidth, so the ranking follows the bytes a token reads and little else. Those bytes over
+the decode time give the rate the memory sustains. The bytes are the resident size, but for Qwen3.8-27B, whose
+input-embedding table (0.8 GB under `--q4`) is apart from its output matrix and only gives each token one row:
 
-| model | bytes read ÷ decode (`--q4`) |
+| model | bytes read over decode time, `--q4` |
 | --- | --- |
-| gemma-3-1b-it | ~28 GB/s |
-| Llama-3.2-1B-Instruct | ~29 GB/s |
-| translategemma-4b-it (Gemma 3 4B) | ~29 GB/s |
-| Qwen3-4B-Instruct-2507 | ~28 GB/s |
-| Qwen3.5-4B | ~27 GB/s |
-| Qwen3.8-27B | ~30 GB/s |
-| gemma-4-E2B-it | ~60 GB/s (?) |
-| gemma-4-E4B-it | ~46 GB/s (?) |
+| gemma-3-1b-it | about 28 GB/s |
+| Llama-3.2-1B-Instruct | about 29 GB/s |
+| translategemma-4b-it (Gemma 3 4B) | about 29 GB/s |
+| Qwen3-4B-Instruct-2507 | about 28 GB/s |
+| Qwen3.5-4B | about 27 GB/s |
+| Qwen3.8-27B | about 30 GB/s |
 
-The first six land on this machine's ~28 GB/s roof, which is the whole
-story for them: they stream every weight once per token and the DRAM bus
-sets the pace.
+These six sit on this machine's roof of about 28 GB/s: they stream every weight once a token, and the memory bus sets
+the pace. Gemma 4's E2B and E4B are not on the list: each holds a per-layer input table (`per_layer_token_embd`) of
+which a token reads only its own row, so much of their resident size goes unread on a given token. For them the
+resident size is the memory the model needs, not a predictor of its speed.
 
-The two gemma-4 figures are *above* the measured roof, which is impossible
-and therefore a sign the model doesn't work the way the arithmetic assumes.
-It doesn't: Gemma 4 E2B and E4B, like Gemma 3n, keep per-layer-input
-embedding tables (`ple_dim=256`) that are **row lookups, not streamed
-matrices**, and E2B shares KV across 20 of its 35 layers
-(`shared_kv_layers=20`). A large slice of
-resident memory is therefore never read on a given token. So for gemma-4,
-resident size overstates the per-token traffic — it is a memory-footprint
-number, not a speed predictor.
-
-Two practical consequences:
-
-- **`--q4` is ~1.6× faster than `--q8`** (1.5–1.7× in the table) across the
-  board, at a real accuracy cost. It is the same weights at 0.625 vs 1.0625
-  bytes each.
-- **Source quantization does not affect decode speed.**
-  `gemma-3-1b-it-BF16.gguf` and `gemma-3-1b-it-Q6_K.gguf` are the same
-  model and both decode to **595.9 MB** resident under `--q4`, benchmarking
-  at 23.4 vs 22.9 ms/tok (best of 7, interleaved) — the same number within
-  noise. The 2.01 GB vs 1.01 GB file size only changes load time, and
-  `--bf16` is the one mode where it matters.
+- **`--q4` is about 1.6 times as fast as `--q8`** (1.5 to 1.7 times in the table), at some cost in quality: the same
+  weights in 0.625 bytes each against 1.0625 ([weights](design.md#weights)).
+- **The file's type does not change the decode speed.** `gemma-3-1b-it-BF16.gguf` and `gemma-3-1b-it-Q6_K.gguf` hold
+  the same model, both decode to 596 MB under `--q4`, and take 23.4 and 22.9 ms a token (the best of 7, interleaved),
+  the same within noise. The file's size, 2.01 GB against 1.01 GB, changes the load time.
 
 ## What does not load
 
-| file | why |
-| --- | --- |
-| `mmproj-*.gguf` | Vision projectors, not standalone language models. The local-model picker skips files whose name contains `mmproj`. |
-| `dflash-*.gguf` | Block-diffusion drafters (a different speculative technique from MTP). The picker skips them. |
-| `mtp-*.gguf` on their own | MTP drafters load, but only help the model they were made for (`--draft`, or automatically); the picker skips them. |
-| other mixture-of-experts architectures | Only Gemma 4's experts are implemented; others are refused at load. That includes Qwen's (`qwen2moe`, `qwen3moe`, `qwen35moe`, `qwen3next`: Qwen3-30B-A3B, Qwen3.5/3.6-35B-A3B, Qwen3-Next). |
-| `qwen4exp` (Qwen3.8-Flash-Next) | A 125B mixture of experts (6B active) plus 51B of n-gram embeddings, with sparse attention, hyper-connections and 512 experts that llmcpu does not implement; in llmcpu's formats it would also need about 80–110 GB of RAM. Refused with a message that says so. Qwen3.8-27B is the Qwen 3.8 model llmcpu runs. |
-| `mtp-Qwen*.gguf` | llama.cpp's Qwen3.5/3.8 MTP drafter on its own; refused. The MTP block inside a full Qwen3.5 file is skipped. |
-| Qwen3-Embedding, Qwen-VL | Qwen's text-embedding models (a `pooling_type`) and vision models (`qwen2vl`, `qwen3vl`, …) are refused. |
+Each refusal is `DD_UNSUPPORTED`, with a message that says why:
 
-## Reproducing
+- **Vision projectors** (`mmproj-*.gguf`, architecture `clip`): not a language model. The app's model search skips any
+  file whose name holds `mmproj`.
+- **Other mixtures of experts**: only Gemma 4's experts run. Qwen's (`qwen2moe`, `qwen3moe`, `qwen35moe` and
+  `qwen3next`) are refused by architecture, and any other model with an `expert_count` or a
+  `blk.0.ffn_gate_inp.weight` tensor as a mixture of experts.
+- **Qwen3.8-Flash-Next** (`qwen4exp`): its sparse attention, hyper-connections, n-gram embeddings and 512 experts are
+  not implemented. Qwen3.8-27B is the Qwen 3.8 model llmcpu runs.
+- **Qwen's own drafters**: a file holding only a Qwen3.5 multi-token-prediction block, as the `mtp-*.gguf` drafters
+  made for Qwen3.5 do. The block inside a full Qwen3.5 file is skipped, and the model runs.
+- **Qwen text-embedding models**, such as Qwen3-Embedding: a Qwen file with a `pooling_type`.
+- **Hadamard-rotated weights**: a file with `prism.hadamard.version`.
+- **Any other architecture**: the message names the eight llmcpu runs.
+- **A tensor type llmcpu cannot decode**: the message names the tensor, its type and the types llmcpu reads.
+
+Two kinds of file load but cannot hold a conversation, and a session of one is refused: an embedding model, which the
+app gives [its own mode](llmcpu.md#using-the-app), and a Gemma 4 drafter on its own. The app's model search skips the
+drafters, `mtp-*` and `dflash-*`; llmcpu does not run the `dflash-*` ones.
+
+## Timing a model
 
 ```powershell
-.\exe\llmcpu.exe --q4 --gemma-prompt <file.gguf> "<prompt>" 33
+.\exe\llmcpu.exe --q4 --gemma-prompt FILE.gguf "PROMPT" 33
 ```
 
-`--gemma-prompt` runs the raw prompt, without a chat template, greedily, and
-reports prefill and decode separately. 33 tokens are the one the prompt
-predicts and 32 decode steps. The decode line counts actual decode steps,
-so a run that stops early on EOS still divides by the right number, though
-a model that answers in a word leaves too few steps to time; a prompt that
-asks for an explanation avoids that. Add `-v` for the exact resident size
-and `--perf` for the per-phase breakdown.
+`--gemma-prompt FILE "TEXT" [N] [CTX]` evaluates the raw text, with the model's BOS token if it has one and no chat
+template, then picks N tokens greedily (16 by default) in a context of CTX tokens (by default the prompt, N and one
+more, and at least 256). It prints the prompt's tokens, the tokens it generates, and two timings: `prefill`, in ms a
+prompt token, and `generate`, in ms a decode step. The first token comes out of the prefill, so 33 tokens take 32
+decode steps; the count is of the steps actually run, so a reply that ends early still divides by the right number,
+though a one-word answer leaves too few to time, and a prompt that asks for an explanation avoids that. `-v` adds the
+size of the decoded weights, and `--perf` a table of time and bandwidth for each phase.
 
-Note that session-to-session variance on a desktop is around ±20%, which is
-larger than most changes worth measuring — see
-[measuring](design.md#measuring) before drawing conclusions from a single
-run.
+## Where this lives
+
+- `src/libllmcpu/model.c`: `detect_arch` (the architectures, and the refusals of a projector, of Flash-Next, of Qwen's
+  mixtures of experts, of Hadamard rotation, of Qwen embeddings and of other experts), `read_hparams` (the trailing
+  Qwen3.5 block skipped), `load_metadata` (a Qwen drafter on its own refused) and `load_tensor` (the tensor types).
+- `src/libllmcpu/session.c`: `session_prepare`, which refuses a session of an embedding model or a drafter.
+- `src/appllmcpu/devtools.c`: `app_inspect_of` (`--inspect-model`), `app_print_model_info` (`--gemma-info`) and
+  `app_generate` (`--gemma-prompt`).
+- `src/appllmcpu/models.c`: `app_is_model_file`, `app_is_drafter_file` and `app_find_drafter`; `chat.c`:
+  `app_chat_drafter`, which loads a Gemma 4 model's drafter.
+- `src/appllmcpu/model_catalog.c`: `app_model_catalog`, the models the app downloads.

@@ -1,415 +1,452 @@
-// llmcpu — model loader and forward pass for the Gemma 3, Gemma 4, Llama and
-// Qwen (2, 2.5, 3, 3.5, 3.6, 3.8) families, and the EmbeddingGemma
-// text-embedding models built on Gemma.
-//
-// model_load() maps a GGUF file, reads the hyperparameters and vocabulary,
-// and builds llmcpu_tensor views of every weight. F32/F16/BF16 weights are used
-// in place from the mapping; anything else is decoded once, at load, into
-// the requested in-memory format (Q8_0 by default). The forward pass calls
-// the kernels in nn_ops directly: there is no graph.
-//
-// `struct llmcpu_model` is the type llmcpu.h hands out as an opaque handle.
+/* model.h - a model: the block that holds it, the loader that fills it, the per-layer structs the forward pass reads,
+ * the KV plan that sizes a session's cache, and the cache's state rules. Internal; the public API is llmcpu.h.
+ *
+ * Reads: the GGUF file the caller holds (indexed once in place, decoded once at load), the config's host (its
+ *   executable memory, through the JIT, its clock and its log) and dispatch (its threads), and the scratch arena.
+ * Writes: the model's block, which llmcpu_model_init carves from the caller's block (or llmcpu_model_create takes from
+ *   the caller's allocator): the model struct at its start, the GGUF index, the tokenizer tables, the tensor
+ *   descriptors, the layers, the JIT table and the decoded weights; and the kernels, in one executable region from the
+ *   host. The file is never written.
+ * Lifetimes: the file must outlive the model and every session. Tensor data points into the file (F32, and BF16 under
+ *   LLMCPU_WEIGHTS_BF16) or into the decoded weights in the block. llmcpu_model_destroy() gives the executable region
+ *   back to the host, and the block to the allocator create took it from. A session's cache is carved into its block by
+ *   llmcpu_model_kv_carve(): the cache's slices point into that arena and live as long as it does.
+ */
 
-#pragma once
+#ifndef LLMCPU_MODEL_H
+#define LLMCPU_MODEL_H
 
 #include "gguf.h"
+#include "jit_kernel.h"
+#include "llmcpu_base.h"
 #include "nn_ops.h"
+#include "nn_ops_attn.h" /* LLMCPU_ATTN_BLOCK: keys per attention block, which the rings and the spans are cut to */
 #include "runtime.h"
 #include "tokenizer.h"
 
-#include <deque>
-#include <memory>
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-// The forward-pass family. EmbeddingGemma ("gemma-embedding") runs as
-// gemma3 and EmbeddingGemma 2 ("gemma-embedding2") as gemma4, with
-// bidirectional attention and a pooled output instead of an lm_head.
-enum class model_arch
+/* Tokens per prefill batch: large enough to amortise a weight pass, small enough that the batch's activations stay in
+ * L2. */
+enum
 {
-	gemma3,
-	gemma4,
-	llama,
-	qwen2,  // Qwen2, Qwen2.5: Llama layers with Q/K/V biases
-	qwen3,  // Qwen3: Llama layers with per-head Q/K norms
-	qwen35, // Qwen3.5, 3.6, 3.8 ("qwen35"): Gated DeltaNet layers, gated attention every fourth layer
+	LLMCPU_PREFILL_BATCH = 16
 };
 
-// How an embedding model turns per-token hidden states into one vector
-// (GGUF <arch>.pooling_type).
-enum class model_pooling
+/* The most tokens llmcpu_model_embed() looks at; longer input is cut. */
+enum
 {
-	none = 0, // not an embedding model
-	mean = 1,
-	cls = 2, // the first token
-	last = 3,
+	LLMCPU_EMBED_MAX_TOKENS = 8192
 };
 
-struct model_layer
+/* The most experts per layer; bounds the stack-resident bookkeeping of the router. */
+enum
 {
-	// Pre-norms (RMSNorm gamma, F32 vectors).
-	llmcpu_tensor* attn_norm = nullptr;           // [n_embd]
-	llmcpu_tensor* ffn_norm = nullptr;            // [n_embd]
-	llmcpu_tensor* post_attention_norm = nullptr; // [n_embd]
-	llmcpu_tensor* post_ffw_norm = nullptr;       // [n_embd]
-	llmcpu_tensor* post_norm = nullptr;           // [n_embd]
-	llmcpu_tensor* attn_q_norm = nullptr;         // [head_dim]
-	llmcpu_tensor* attn_k_norm = nullptr;         // [head_dim]
-
-	// Attention projections.
-	llmcpu_tensor* attn_q = nullptr;      // [n_embd, n_head*head_dim]; [q | gate] per head when attn_gated
-	llmcpu_tensor* attn_k = nullptr;      // [n_embd, n_head_kv*head_dim]
-	llmcpu_tensor* attn_v = nullptr;      // [n_embd, n_head_kv*head_dim]; absent = V is K
-	llmcpu_tensor* attn_output = nullptr; // [n_head*head_dim, n_embd]
-	llmcpu_tensor* attn_q_b = nullptr;    // [n_head*head_dim] projection biases (Qwen2)
-	llmcpu_tensor* attn_k_b = nullptr;    // [n_head_kv*head_dim]
-	llmcpu_tensor* attn_v_b = nullptr;    // [n_head_kv*head_dim]
-
-	// Gated DeltaNet (Qwen3.5's linear-attention layers), in place of
-	// attention. q, k and v come from one projection, through a short causal
-	// convolution; a decaying delta rule writes v into a per-head matrix
-	// along k, and q reads it back. Shapes are in model_hparams (ssm_*).
-	llmcpu_tensor* ssm_qkv = nullptr;     // attn_qkv [n_embd, 2*n_k*d_k + n_v*d_v]
-	llmcpu_tensor* ssm_gate = nullptr;    // attn_gate [n_embd, n_v*d_v]: the output gate z
-	llmcpu_tensor* ssm_alpha = nullptr;   // [n_embd, n_v] (F32): the decay's input
-	llmcpu_tensor* ssm_beta = nullptr;    // [n_embd, n_v] (F32): the write strength's input
-	llmcpu_tensor* ssm_conv1d = nullptr;  // [d_conv, 2*n_k*d_k + n_v*d_v] (F32)
-	llmcpu_tensor* ssm_dt = nullptr;      // [n_v] decay bias
-	llmcpu_tensor* ssm_a = nullptr;       // [n_v] -exp(A_log): the decay rate
-	llmcpu_tensor* ssm_norm = nullptr;    // [d_v] output norm gamma
-	llmcpu_tensor* ssm_out = nullptr;     // [n_v*d_v, n_embd]
-	const float* ssm_conv_taps = nullptr; // ssm_conv1d transposed: [d_conv][conv channels]
-
-	// MLP projections.
-	llmcpu_tensor* ffn_gate = nullptr; // [n_embd, n_ff]
-	llmcpu_tensor* ffn_up = nullptr;   // [n_embd, n_ff]
-	llmcpu_tensor* ffn_down = nullptr; // [n_ff, n_embd]
-
-	// Per-layer-input embedding gate (Gemma 4 PLE).
-	llmcpu_tensor* inp_gate = nullptr;           // [n_embd, ple_dim]
-	llmcpu_tensor* proj = nullptr;               // [ple_dim, n_embd]
-	llmcpu_tensor* layer_output_scale = nullptr; // [1]
-
-	// Mixture of experts (Gemma 4 26B A4B): beside the dense MLP above, a
-	// router picks n_expert_used of n_expert small gated MLPs per token.
-	// Expert weights are stacked [cols, rows, n_expert] and stored as one
-	// split-layout matrix per expert, back to back (see expert_matrix).
-	llmcpu_tensor* ffn_gate_inp = nullptr;        // [n_embd, n_expert] router (F32)
-	llmcpu_tensor* ffn_gate_inp_scale = nullptr;  // [n_embd] router input scale
-	llmcpu_tensor* ffn_gate_up_exps = nullptr;    // [n_embd, 2*n_ff_exp, n_expert]: gate rows, then up rows
-	llmcpu_tensor* ffn_gate_exps = nullptr;       // [n_embd, n_ff_exp, n_expert] when gate and up are separate
-	llmcpu_tensor* ffn_up_exps = nullptr;         // [n_embd, n_ff_exp, n_expert]
-	llmcpu_tensor* ffn_down_exps = nullptr;       // [n_ff_exp, n_embd, n_expert]
-	llmcpu_tensor* ffn_down_exps_scale = nullptr; // [n_expert] per-expert output scale; optional
-	llmcpu_tensor* pre_ffw_norm_2 = nullptr;      // [n_embd] expert input norm
-	llmcpu_tensor* post_ffw_norm_1 = nullptr;     // [n_embd] dense MLP output norm
-	llmcpu_tensor* post_ffw_norm_2 = nullptr;     // [n_embd] expert output norm
-	int n_ff_exp = 0;                             // 0: no experts in this layer
-
-	// Per-layer shapes, resolved once at load.
-	int n_ff = 0;
-	int head_dim = 0;
-	int n_head = 0;
-	int n_head_kv = 0;
-	int n_rot = 0;
-	int kv_layer = 0;        // the layer whose K/V cache this layer reads: itself unless shared; -1 for none
-	int rs_index = -1;       // a Gated DeltaNet layer's slot in the recurrent state; -1 for attention layers
-	bool attn_gated = false; // Qwen3.5: attention output * sigmoid(gate), gate from attn_q
-	bool sliding_window = false;
-	// RoPE frequency divisors for this layer (n_rot/2 floats), or null.
-	const float* rope_freqs = nullptr;
+	LLMCPU_MAX_EXPERTS = 512
 };
 
-struct model_hparams
+typedef enum llmcpu_model_arch
 {
-	std::string arch; // general.architecture: "gemma3", "gemma4", "llama", "qwen35", ...
-	model_arch arch_id = model_arch::gemma3;
-	int n_vocab = 0;
-	int n_ctx = 0; // <arch>.context_length (training context)
-	int n_embd = 0;
-	int n_layer = 0; // layers run; a Qwen3.5 file's trailing MTP block is not one
-	int n_head = 0;
-	int n_head_kv = 0;
-	int head_dim = 0;
-	int head_dim_swa = 0;
-	int rope_dim = 0;
-	int rope_dim_swa = 0;
-	float rope_freq_base = 0;
-	float rope_freq_base_swa = 0;
-	float rope_freq_scale = 1; // 1/rope.scaling.factor (linear scaling)
-	llmcpu_rope_mode rope_mode = LLMCPU_ROPE_NEOX;
-	float rms_eps = 0;
-	int sliding_window = 0;
-	int shared_kv_layers = 0; // trailing layers that reuse an earlier layer's KV
-	int n_layer_kv = 0;       // layers [0, n_layer_kv) own a KV cache
-	int ple_dim = 0;          // embedding_length_per_layer_input (Gemma 4)
-	int n_expert = 0;         // experts per MoE layer (0: dense model)
-	int n_expert_used = 0;    // experts the router picks per token
-	float final_logit_softcap = 0;
-	float attention_scale = 1.0f;
-	float embd_scale = 1.0f; // sqrt(n_embd) for Gemma, 1 for Llama and Qwen
-	int file_type = 0;       // raw GGUF general.file_type
+	LLMCPU_ARCH_GEMMA3 = 0,
+	LLMCPU_ARCH_GEMMA4 = 1,
+	LLMCPU_ARCH_LLAMA = 2,
+	LLMCPU_ARCH_QWEN2 = 3, /* Qwen2, Qwen2.5: Llama layers with Q/K/V biases */
+	LLMCPU_ARCH_QWEN3 = 4, /* Qwen3: Llama layers with per-head Q/K norms */
+	/* Qwen3.5, 3.6, 3.8 ("qwen35"): Gated DeltaNet layers, gated attention every fourth layer */
+	LLMCPU_ARCH_QWEN35 = 5,
+} llmcpu_model_arch;
 
-	// Gated DeltaNet (qwen35): the causal convolution's width, the q/k heads
-	// and their size, the value heads and their size, and how many layers
-	// are Gated DeltaNet layers (the rest attend).
-	int ssm_d_conv = 0;
-	int ssm_n_k = 0;
-	int ssm_d_k = 0;
-	int ssm_n_v = 0;
-	int ssm_d_v = 0;
-	int n_layer_rs = 0;
+/* How an embedding model turns per-token hidden states into one vector (GGUF <arch>.pooling_type). */
+typedef enum llmcpu_model_pooling
+{
+	LLMCPU_POOL_NONE = 0, /* not an embedding model */
+	LLMCPU_POOL_MEAN = 1,
+	LLMCPU_POOL_CLS = 2, /* the first token */
+	LLMCPU_POOL_LAST = 3,
+} llmcpu_model_pooling;
 
-	// Text-embedding models: every token sees the whole sequence (sliding
-	// layers see |i - j| <= sliding_window / 2), and the output is a pooled,
-	// projected vector of n_embd_out floats rather than logits.
-	bool causal = true;
-	model_pooling pooling = model_pooling::none;
-	int n_embd_out = 0; // 0: a generative model
+/* One layer. The tensors are descriptors in the model's block; a NULL tensor is absent from the file. */
+typedef struct llmcpu_model_layer
+{
+	/* Pre-norms (RMSNorm gamma, F32 vectors). */
+	llmcpu_tensor* attn_norm;           /* [n_embd] */
+	llmcpu_tensor* ffn_norm;            /* [n_embd] */
+	llmcpu_tensor* post_attention_norm; /* [n_embd] */
+	llmcpu_tensor* post_ffw_norm;       /* [n_embd] */
+	llmcpu_tensor* post_norm;           /* [n_embd] */
+	llmcpu_tensor* attn_q_norm;         /* [head_dim] */
+	llmcpu_tensor* attn_k_norm;         /* [head_dim] */
 
-	// MTP drafters (gemma4-assistant): the hidden width of the model they
-	// draft for; 0 for every other model.
-	int n_embd_target = 0;
-};
+	/* Attention projections. */
+	llmcpu_tensor* attn_q;      /* [n_embd, n_head*head_dim]; [q | gate] per head when attn_gated */
+	llmcpu_tensor* attn_k;      /* [n_embd, n_head_kv*head_dim] */
+	llmcpu_tensor* attn_v;      /* [n_embd, n_head_kv*head_dim]; absent = V is K */
+	llmcpu_tensor* attn_output; /* [n_head*head_dim, n_embd] */
+	llmcpu_tensor* attn_q_b;    /* [n_head*head_dim] projection biases (Qwen2) */
+	llmcpu_tensor* attn_k_b;    /* [n_head_kv*head_dim] */
+	llmcpu_tensor* attn_v_b;    /* [n_head_kv*head_dim] */
 
+	/* Gated DeltaNet (Qwen3.5's linear-attention layers), in place of attention. q, k and v come from one projection,
+	 * through a short causal convolution; a decaying delta rule writes v into a per-head matrix along k, and q reads it
+	 * back. Shapes are in llmcpu_model_hparams (ssm_*). */
+	llmcpu_tensor* ssm_qkv;     /* attn_qkv [n_embd, 2*n_k*d_k + n_v*d_v] */
+	llmcpu_tensor* ssm_gate;    /* attn_gate [n_embd, n_v*d_v]: the output gate z */
+	llmcpu_tensor* ssm_alpha;   /* [n_embd, n_v] (F32): the decay's input */
+	llmcpu_tensor* ssm_beta;    /* [n_embd, n_v] (F32): the write strength's input */
+	llmcpu_tensor* ssm_conv1d;  /* [d_conv, 2*n_k*d_k + n_v*d_v] (F32) */
+	llmcpu_tensor* ssm_dt;      /* [n_v] decay bias */
+	llmcpu_tensor* ssm_a;       /* [n_v] -exp(A_log): the decay rate */
+	llmcpu_tensor* ssm_norm;    /* [d_v] output norm gamma */
+	llmcpu_tensor* ssm_out;     /* [n_v*d_v, n_embd] */
+	const float* ssm_conv_taps; /* ssm_conv1d transposed: [d_conv][conv channels], in the weights allocation */
+
+	/* MLP projections. */
+	llmcpu_tensor* ffn_gate; /* [n_embd, n_ff] */
+	llmcpu_tensor* ffn_up;   /* [n_embd, n_ff] */
+	llmcpu_tensor* ffn_down; /* [n_ff, n_embd] */
+
+	/* Per-layer-input embedding gate (Gemma 4 PLE). */
+	llmcpu_tensor* inp_gate;           /* [n_embd, ple_dim] */
+	llmcpu_tensor* proj;               /* [ple_dim, n_embd] */
+	llmcpu_tensor* layer_output_scale; /* [1] */
+
+	/* Mixture of experts (Gemma 4 26B A4B): beside the dense MLP above, a router picks n_expert_used of n_expert small
+	 * gated MLPs per token. Expert weights are stacked [cols, rows, n_expert] and stored as one split-layout matrix per
+	 * expert, back to back (see llmcpu_tensor_expert_matrix). */
+	llmcpu_tensor* ffn_gate_inp;        /* [n_embd, n_expert] router (F32) */
+	llmcpu_tensor* ffn_gate_inp_scale;  /* [n_embd] router input scale */
+	llmcpu_tensor* ffn_gate_up_exps;    /* [n_embd, 2*n_ff_exp, n_expert]: gate rows, then up rows */
+	llmcpu_tensor* ffn_gate_exps;       /* [n_embd, n_ff_exp, n_expert] when gate and up are separate */
+	llmcpu_tensor* ffn_up_exps;         /* [n_embd, n_ff_exp, n_expert] */
+	llmcpu_tensor* ffn_down_exps;       /* [n_ff_exp, n_embd, n_expert] */
+	llmcpu_tensor* ffn_down_exps_scale; /* [n_expert] per-expert output scale; optional */
+	llmcpu_tensor* pre_ffw_norm_2;      /* [n_embd] expert input norm */
+	llmcpu_tensor* post_ffw_norm_1;     /* [n_embd] dense MLP output norm */
+	llmcpu_tensor* post_ffw_norm_2;     /* [n_embd] expert output norm */
+	int32_t n_ff_exp;                   /* 0: no experts in this layer */
+
+	/* Per-layer shapes, resolved once at load. */
+	int32_t n_ff;
+	int32_t head_dim;
+	int32_t n_head;
+	int32_t n_head_kv;
+	int32_t n_rot;
+	int32_t kv_layer; /* the layer whose K/V cache this layer reads: itself unless shared; -1 for none */
+	int32_t rs_index; /* a Gated DeltaNet layer's slot in the recurrent state; -1 for attention layers */
+	bool attn_gated;  /* Qwen3.5: attention output * sigmoid(gate), gate from attn_q */
+	bool sliding_window;
+	/* RoPE frequency divisors for this layer (n_rot/2 floats), or null; rope_tensor is their descriptor, whose data
+	 * rope_freqs points at once the weights are decoded. */
+	const llmcpu_tensor* rope_tensor;
+	const float* rope_freqs;
+} llmcpu_model_layer;
+
+typedef struct llmcpu_model_layers
+{
+	llmcpu_model_layer* p;
+	size_t len;
+} llmcpu_model_layers;
+
+typedef struct llmcpu_model_hparams
+{
+	llmcpu_model_arch arch_id;
+	int32_t n_vocab;
+	int32_t n_ctx; /* <arch>.context_length (the training context), 4096 when the file has none */
+	int32_t n_embd;
+	int32_t n_layer; /* layers run; a Qwen3.5 file's trailing MTP block is not one */
+	int32_t n_head;
+	int32_t n_head_kv;
+	int32_t head_dim;
+	int32_t head_dim_swa;
+	int32_t rope_dim;
+	int32_t rope_dim_swa;
+	float rope_freq_base;
+	float rope_freq_base_swa;
+	float rope_freq_scale; /* 1/rope.scaling.factor (linear scaling) */
+	llmcpu_rope_mode rope_mode;
+	float rms_eps;
+	int32_t sliding_window;
+	int32_t shared_kv_layers; /* trailing layers that reuse an earlier layer's KV */
+	int32_t n_layer_kv;       /* layers [0, n_layer_kv) own a KV cache */
+	int32_t ple_dim;          /* embedding_length_per_layer_input (Gemma 4) */
+	int32_t n_expert;         /* experts per MoE layer (0: dense model) */
+	int32_t n_expert_used;    /* experts the router picks per token */
+	float final_logit_softcap;
+	float attention_scale;
+	float embd_scale;  /* sqrt(n_embd) for Gemma, 1 for Llama and Qwen */
+	int32_t file_type; /* raw GGUF general.file_type */
+
+	/* Gated DeltaNet (qwen35): the causal convolution's width, the q/k heads and their size, the value heads and their
+	 * size, and how many layers are Gated DeltaNet layers (the rest attend). */
+	int32_t ssm_d_conv;
+	int32_t ssm_n_k;
+	int32_t ssm_d_k;
+	int32_t ssm_n_v;
+	int32_t ssm_d_v;
+	int32_t n_layer_rs;
+
+	/* Text-embedding models: every token sees the whole sequence (sliding layers see |i - j| <= sliding_window / 2),
+	 * and the output is a pooled, projected vector of n_embd_out floats, not logits. */
+	bool causal;
+	llmcpu_model_pooling pooling;
+	int32_t n_embd_out; /* 0: a generative model */
+
+	/* MTP drafters (gemma4-assistant): the hidden width of the model they draft for; 0 for every other model. */
+	int32_t n_embd_target;
+} llmcpu_model_hparams;
+
+/* A model. The struct is the first thing in its block, after the padding that aligns it. Its tensors, layers, tables
+ * and decoded weights are the block's; the executable region is the host's. Read by llmcpu.c, model_forward.c and
+ * session.c; written only while it loads. */
 struct llmcpu_model
 {
-	llmcpu_model() = default;
-	~llmcpu_model();
-	llmcpu_model(const llmcpu_model&) = delete;
-	llmcpu_model& operator=(const llmcpu_model&) = delete;
+	/* The block this struct is in, and its size. owns_block: llmcpu_model_create() took it from an allocator, and
+	 * llmcpu_model_destroy() gives it back. */
+	uint8_t* block;
+	size_t block_bytes;
+	bool owns_block;
+	llmcpu_host host;     /* the config's, copied */
+	dd_dispatch dispatch; /* the config's, copied: every task the model's work spreads goes through it */
 
-	std::string path;
-	std::string name; // general.name, else the file name
-	gguf_file gguf;   // owns the mapping
-	model_hparams hparams;
-	model_vocab vocab;
+	llmcpu_gguf gguf;           /* the index over the caller's file (gguf.file is the file's view) */
+	llmcpu_tokenizer tokenizer; /* the vocabulary; its tables are in the block */
+	dd_string name;             /* general.name, a view into the file; empty when the file has none */
+	dd_string arch;             /* general.architecture, a view into the file: "gemma3", "qwen35", ... */
+	llmcpu_model_hparams hparams;
+	llmcpu_weight_format weights; /* the layout the weights are decoded into */
+	uint64_t n_params;            /* weights in the file */
+	uint64_t file_bytes;          /* the size of the GGUF file */
+	uint64_t resident_bytes;      /* the decoded weights: the bytes of `decoded`, the taps included */
+	bool has_chat_template;       /* llmcpu_session_chat() knows the model's turn format */
+	bool translator;              /* TranslateGemma: its template names the languages it translates */
+	bool has_thinking;            /* it can reason before it answers: see llmcpu_session_config.thinking */
 
-	// Top-level weights.
-	llmcpu_tensor* token_embd = nullptr;           // [n_embd, n_vocab]
-	llmcpu_tensor* per_layer_token_embd = nullptr; // [ple_dim*n_layer, n_vocab]
-	llmcpu_tensor* per_layer_model_proj = nullptr; // [n_embd, ple_dim*n_layer]
-	llmcpu_tensor* per_layer_proj_norm = nullptr;  // [ple_dim] (F32)
-	llmcpu_tensor* output_norm = nullptr;          // [n_embd] (F32)
-	llmcpu_tensor* output = nullptr;               // [n_embd, n_vocab]; absent = tied to token_embd
-	llmcpu_tensor* rope_freqs = nullptr;           // [rope_dim/2] (F32)
+	/* Top-level weights. */
+	llmcpu_tensor* token_embd;           /* [n_embd, n_vocab] */
+	llmcpu_tensor* per_layer_token_embd; /* [ple_dim*n_layer, n_vocab] */
+	llmcpu_tensor* per_layer_model_proj; /* [n_embd, ple_dim*n_layer] */
+	llmcpu_tensor* per_layer_proj_norm;  /* [ple_dim] (F32) */
+	llmcpu_tensor* output_norm;          /* [n_embd] (F32) */
+	llmcpu_tensor* output;               /* [n_embd, n_vocab]; absent = tied to token_embd */
+	llmcpu_tensor* rope_freqs;           /* [rope_dim/2] (F32) */
 
-	// Embedding models: linear maps applied in order to the pooled hidden
-	// state (EmbeddingGemma: dense_2 then dense_3; EmbeddingGemma 2: its
-	// output projection). Empty for generative models.
-	std::vector<llmcpu_tensor*> embd_proj;
+	/* Embedding models: linear maps applied in order to the pooled hidden state (EmbeddingGemma: dense_2 then dense_3;
+	 * EmbeddingGemma 2: its output projection). n_embd_proj is 0 for generative models. */
+	llmcpu_tensor* embd_proj[2];
+	size_t n_embd_proj;
 
-	// MTP drafters: [target embedding | target hidden] -> n_embd at the
-	// input, and n_embd -> the next step's hidden at the output.
-	llmcpu_tensor* nextn_pre = nullptr;  // [2 * n_embd_target, n_embd]
-	llmcpu_tensor* nextn_post = nullptr; // [n_embd, n_embd_target]
+	/* MTP drafters: [target embedding | target hidden] -> n_embd at the input, and n_embd -> the next step's hidden at
+	 * the output. */
+	llmcpu_tensor* nextn_pre;  /* [2 * n_embd_target, n_embd] */
+	llmcpu_tensor* nextn_post; /* [n_embd, n_embd_target] */
 
-	std::vector<model_layer> layers;
+	llmcpu_model_layers layers;
 
-	// Storage for the tensor descriptors above (a deque keeps them put).
-	std::deque<llmcpu_tensor> tensors;
-
-	// Loader-owned weight buffers: decoded packed tensors and quantized
-	// copies. `tensor->data` points into one of these, or into the mapping.
-	std::vector<std::unique_ptr<uint8_t[]>> buffers;
-
-	llmcpu_weight_format weights = LLMCPU_WEIGHTS_Q8_0;
-	size_t decoded_bytes = 0; // total size of `buffers`
-	uint64_t n_params = 0;
+	/* The part of the block holding every decoded weight (empty when every weight is used in place). */
+	dd_slice_u8 decoded;
+	/* The one executable region holding every kernel; jit_ready says whether it was made. */
+	llmcpu_jit_cache jit;
+	bool jit_ready;
 };
 
-// Load a model. On failure records the reason with llmcpu_fail() and returns
-// false; `out` is then left for its destructor to clean up.
-bool model_load(const std::string& path, llmcpu_model& out, llmcpu_weight_format fmt, llmcpu_progress_callback progress,
-                void* progress_user);
+/* ---- tensor helpers (the layouts the kernels read) ------------------------------------------------------------ */
 
-// Keys per attention block. Blocks are aligned to absolute positions, so a
-// query's result does not depend on how its work is shared out, and a
-// sliding layer's ring buffer is a whole number of blocks.
-constexpr int MODEL_ATTN_BLOCK = 256;
-
-// One layer's K/V storage, token-major: position pos is row pos % rows,
-// kv_dim elements of BF16 (the default) or F32. A full buffer has n_ctx
-// rows. A causal sliding-window layer keeps only a ring of
-// round_up(window + n_batch, MODEL_ATTN_BLOCK) rows, which holds every key
-// a query of a batch can see, plus a margin for going back (see
-// model_kv_rewind).
-struct model_kv_buffer
+/* A Q8_0 split matrix's scales follow its int8 quants (rows * cols bytes). */
+static inline const uint16_t* llmcpu_tensor_q8_scales(const llmcpu_tensor* t)
 {
-	std::vector<uint8_t> k, v;
-	int rows = 0;
-	int window = 0; // a ring's window; 0 for a full buffer
-};
+	return (const uint16_t*)((const int8_t*)t->data + (size_t)t->ne[1] * (size_t)t->ne[0]);
+}
 
-// Per-layer key/value cache plus all forward-pass scratch. K/V live in
-// bufs[kv_buf[li]]. kv_dim can differ per layer (Gemma 4 global layers are
-// wider than its sliding-window ones). Layers that reuse an earlier layer's
-// cache own no storage, and a bidirectional (embedding) model keeps one
-// buffer for all layers: each layer rewrites the whole sequence before it
-// attends. An MTP drafter's cache owns none either: kv_ext points at its
-// target's, which kv_buf indexes, and its queries see the keys the target
-// has evaluated.
-struct model_kv_cache
+/* A Q4_S split matrix: its packed nibbles, then BF16 scales, then BF16 biases, one of each per 32-element block. */
+static inline const uint16_t* llmcpu_tensor_q4_scales(const llmcpu_tensor* t)
 {
-	int n_ctx = 0;   // max positions
-	int cur_pos = 0; // next slot to fill
-	std::vector<int> kv_dim_per_layer;
-	std::vector<int> kv_buf; // [n_layer] the buffer in bufs each layer uses
-	std::vector<model_kv_buffer> bufs;
-	bool kv_bf16 = true;              // element type of every buffer
-	int kv_written = 0;               // the highest position written since position 0, plus one
-	int max_rewind = 0;               // how far below kv_written cur_pos may go back; INT_MAX without rings
-	model_kv_cache* kv_ext = nullptr; // MTP drafter: the target's cache
+	return (const uint16_t*)((const uint8_t*)t->data + (size_t)t->ne[1] * (size_t)t->ne[0] / 2);
+}
 
-	// Recurrent state of the Gated DeltaNet layers (Qwen3.5), in slot
-	// model_layer::rs_index of each: the last d_conv - 1 inputs of the
-	// layer's causal convolution, and its delta-rule matrices, [d_v][d_k]
-	// per value head. Unlike K/V it sums up the whole history, so it always
-	// describes exactly cur_pos tokens: model_forward() at position 0 clears
-	// it, and going back means model_state_restore().
-	std::vector<float> conv_state; // [n_layer_rs][d_conv - 1][conv_dim]
-	std::vector<float> ssm_state;  // [n_layer_rs][n_v][d_v][d_k]
-	std::vector<float> conv_saved; // model_state_save()'s copies
-	std::vector<float> ssm_saved;
-	int saved_pos = -1; // cur_pos when they were saved; -1: nothing saved
+static inline const uint16_t* llmcpu_tensor_q4_biases(const llmcpu_tensor* t)
+{
+	return llmcpu_tensor_q4_scales(t) + (size_t)t->ne[1] * ((size_t)t->ne[0] / 32);
+}
 
-	// Forward-pass scratch, sized once in model_kv_init to the maxima
-	// across all layers and n_batch tokens. Nothing is allocated per token.
-	std::vector<float> sx;         // [n_batch, n_embd]  residual stream / final hidden
-	std::vector<float> snormed;    // [n_batch, n_embd]
-	std::vector<float> sq;         // [n_batch, max_q_dim]
-	std::vector<float> sk_cur;     // [n_batch, max_kv_dim]
-	std::vector<float> sv_cur;     // [n_batch, max_kv_dim]
-	std::vector<float> sattn;      // [n_batch, max_q_dim]
-	std::vector<float> sgate;      // [n_batch, max_ff]
-	std::vector<float> sup;        // [n_batch, max_ff]
-	std::vector<float> sscores;    // n_attn_slots x attn_slot: block scores, then two partials
-	std::vector<float> sattn_part; // [n_head_max * n_blocks * LLMCPU_ATTN_PART(head_dim)]  decode's per-block partials
-	std::vector<float> sple_gate;  // [n_batch, ple_dim]
-	std::vector<float> sple_contrib; // [n_batch, n_embd]
-	std::vector<float> sple_inputs;  // [n_batch, ple_dim * n_layer]
-	std::vector<float> sple_proj;    // [n_batch, ple_dim * n_layer]; empty without per_layer_token_embd
-	std::vector<float> sxsum;        // [n_batch, max_cols/32]  Q4 per-block sums of x
-	std::vector<float> sq_gate;      // [n_batch, 2 * max_q_dim]  gated attention: [q | gate] per head, as projected
-	std::vector<float> sattn_gate;   // [n_batch, max_q_dim]  ...and its gate half
+/* Bytes of weight storage a gemv over `t` streams. */
+static inline uint64_t llmcpu_tensor_weight_bytes(const llmcpu_tensor* t)
+{
+	const uint64_t n = (uint64_t)t->ne[0] * (uint64_t)t->ne[1];
+	switch (t->type)
+	{
+	case LLMCPU_TYPE_Q8_0: return n + n / 32 * 2;
+	case LLMCPU_TYPE_Q4_S: return n / 2 + n / 32 * 4;
+	case LLMCPU_TYPE_F32:
+	case LLMCPU_TYPE_I32: return n * 4;
+	case LLMCPU_TYPE_F16:
+	case LLMCPU_TYPE_BF16: return n * 2;
+	}
+	return n * 2;
+}
 
-	// Gated DeltaNet scratch; empty for other models.
-	std::vector<float> sdn_conv; // [d_conv - 1 + n_batch, conv_dim]  convolution input: history, then the batch
-	std::vector<float> sdn_qkv;  // [n_batch, conv_dim]  convolution output: q | k | v per token
-	std::vector<float> sdn_z;    // [n_batch, n_v * d_v]  output gate
-	std::vector<float> sdn_gb;   // [n_batch, 2 * n_v]  each head's decay, then its write strength
-	std::vector<float> sdn_out;  // [n_batch, n_v * d_v]
+/* Expert `e` of a stacked [cols, rows, n_expert] tensor as the 2-D matrix the gemv paths take: the loader stores each
+ * expert as a complete split-layout matrix, llmcpu_tensor_weight_bytes() long, back to back. */
+static inline llmcpu_tensor llmcpu_tensor_expert_matrix(const llmcpu_tensor* t, int32_t e)
+{
+	llmcpu_tensor v = *t;
+	v.n_dims = 2;
+	v.ne[2] = 1;
+	v.data = (const uint8_t*)t->data + (size_t)e * (size_t)llmcpu_tensor_weight_bytes(t);
+	return v;
+}
 
-	// Mixture-of-experts scratch; empty for dense models.
-	std::vector<float> smoe_in;      // [n_batch, n_embd]  expert input (pre_ffw_norm_2)
-	std::vector<float> smoe_out;     // [n_batch, n_embd]  weighted sum of expert outputs
-	std::vector<float> smoe_rows;    // [n_batch, n_embd]  inputs gathered for one expert
-	std::vector<float> smoe_down;    // [n_batch, n_embd]  one expert's outputs
-	std::vector<float> smoe_gate_up; // [n_batch, 2 * max_ff_exp]
-	std::vector<float> smoe_router;  // [n_embd]  router input of one token
-	std::vector<float> smoe_probs;   // [n_expert]
-	std::vector<float> smoe_weight;  // [n_batch, n_expert_used]
-	std::vector<int> smoe_expert;    // [n_batch, n_expert_used]  chosen experts
-	std::vector<int> smoe_pairs;     // [n_batch]  the (token, slot) pairs that chose one expert
+static inline const float* llmcpu_tensor_f32(const llmcpu_tensor* t)
+{
+	return (const float*)t->data;
+}
 
-	// MTP drafter scratch; empty for other models.
-	std::vector<float> sdraft_in;     // [2 * n_embd_target]  [target embedding | hidden]
-	std::vector<float> sdraft_logits; // [n_vocab]
+/* The dtype-dispatching gemv: y = T x for a weight of any layout, large ones shared over d's threads. x holds T->ne[0]
+ * values and y T->ne[1]. */
+void llmcpu_model_gemv(const llmcpu_tensor* T, dd_view_f32 x, const dd_dispatch* d, dd_slice_f32 y);
+/* Row `token` of an embedding table (y holds T->ne[0] values), times scale: the token's embedding. */
+void llmcpu_model_embed_row(const llmcpu_tensor* T, dd_slice_f32 y, llmcpu_token token, float scale);
 
-	int n_batch = 1;       // most tokens one model_forward call may take
-	int n_head_max = 1;    // query heads in the widest layer
-	int n_attn_slots = 1;  // scores slots: how many chunks of attention work run at once
-	size_t attn_slot = 0;  // floats per slot
-	int attn_part_max = 0; // the most n_head * LLMCPU_ATTN_PART(head_dim) of any layer
-	int n_attn_blocks = 0; // the most blocks one query's keys span
-	size_t bytes = 0;      // K/V storage, and the recurrent state
+/* The instance's size, init, create and destroy are llmcpu.h's: llmcpu_model_size(), _init() and _create() check the
+ * CPU in baseline.c and call the _avx halves in model.c (runtime.h); llmcpu_model_destroy() is model.c's. */
+
+/* ---- the KV plan and a session's cache ------------------------------------------------------------------------ */
+
+/* One layer group of K/V: token-major rows, kv_dim elements of BF16 (the default) or F32 each. A full buffer has n_ctx
+ * rows; a causal sliding-window layer keeps only a ring of round_up(window + n_batch, LLMCPU_ATTN_BLOCK) rows. */
+typedef struct llmcpu_model_kv_buffer
+{
+	dd_slice_u8 k;
+	dd_slice_u8 v;
+	int32_t rows;
+	int32_t window; /* a ring's window; 0 for a full buffer */
+} llmcpu_model_kv_buffer;
+
+typedef struct llmcpu_model_kv_buffers
+{
+	llmcpu_model_kv_buffer* p;
+	size_t len;
+} llmcpu_model_kv_buffers;
+
+typedef struct llmcpu_model_kv_cache llmcpu_model_kv_cache;
+
+/* The cache of one session (or of one MTP drafter's pass over its target's cache), and all the forward pass's scratch:
+ * every slice points into the arena it was carved from. Forward scratch is sized once, to the maxima over the layers
+ * and n_batch tokens; nothing is allocated per token. */
+struct llmcpu_model_kv_cache
+{
+	int32_t n_ctx;                 /* max positions */
+	int32_t cur_pos;               /* next slot to fill */
+	dd_slice_i32 kv_dim_per_layer; /* [n_layer] */
+	dd_slice_i32 kv_buf;           /* [n_layer] the buffer in bufs each layer uses; -1 for none */
+	llmcpu_model_kv_buffers bufs;
+	bool kv_bf16;                  /* element type of every buffer */
+	int32_t kv_written;            /* the highest position written since position 0, plus one */
+	int32_t max_rewind;            /* how far below kv_written cur_pos may go back; INT32_MAX without rings */
+	llmcpu_model_kv_cache* kv_ext; /* MTP drafter: the target's cache, whose buffers kv_buf indexes */
+	llmcpu_perf* perf;             /* the session's profile, which the forward pass adds to; null for none */
+
+	/* Recurrent state of the Gated DeltaNet layers, in slot rs_index of each: the last d_conv - 1 inputs of the layer's
+	 * causal convolution, and its delta-rule matrices, [d_v][d_k] per value head. Unlike K/V it sums up the whole
+	 * history, so it always describes exactly cur_pos tokens: the forward pass at position 0 clears it, and going back
+	 * means llmcpu_model_state_restore(). */
+	dd_slice_f32 conv_state; /* [n_layer_rs][d_conv - 1][conv_dim] */
+	dd_slice_f32 ssm_state;  /* [n_layer_rs][n_v][d_v][d_k] */
+	dd_slice_f32 conv_saved; /* llmcpu_model_state_save()'s copies */
+	dd_slice_f32 ssm_saved;
+	int32_t saved_pos; /* cur_pos when they were saved; -1: nothing saved */
+
+	/* Forward-pass scratch. */
+	dd_slice_f32 sx;           /* [n_batch, n_embd]: residual stream, then the final hidden state */
+	dd_slice_f32 snormed;      /* [n_batch, n_embd] */
+	dd_slice_f32 sq;           /* [n_batch, max_q_dim] */
+	dd_slice_f32 sk_cur;       /* [n_batch, max_kv_dim] */
+	dd_slice_f32 sv_cur;       /* [n_batch, max_kv_dim] */
+	dd_slice_f32 sattn;        /* [n_batch, max_q_dim] */
+	dd_slice_f32 sgate;        /* [n_batch, max_ff] */
+	dd_slice_f32 sup;          /* [n_batch, max_ff] */
+	dd_slice_f32 sscores;      /* n_attn_slots x attn_slot: block scores, then two partials */
+	dd_slice_f32 sattn_part;   /* the decode's per-block partials, sized for the widest attention layer */
+	dd_slice_f32 sple_gate;    /* [n_batch, ple_dim] */
+	dd_slice_f32 sple_contrib; /* [n_batch, n_embd] */
+	dd_slice_f32 sple_inputs;  /* [n_batch, ple_dim * n_layer] */
+	dd_slice_f32 sple_proj;    /* [n_batch, ple_dim * n_layer]; empty without per_layer_token_embd */
+	dd_slice_f32 sxsum;        /* [n_batch, max_cols/32 + 1]: Q4 per-block sums of x */
+	dd_slice_f32 sq_gate;      /* [n_batch, 2 * max_q_dim]: gated attention, [q | gate] per head */
+	dd_slice_f32 sattn_gate;   /* [n_batch, max_q_dim]: ...and its gate half */
+
+	/* Gated DeltaNet scratch; empty for other models. */
+	dd_slice_f32 sdn_conv; /* [d_conv - 1 + n_batch, conv_dim]: convolution input, history then the batch */
+	dd_slice_f32 sdn_qkv;  /* [n_batch, conv_dim]: convolution output, q | k | v per token */
+	dd_slice_f32 sdn_z;    /* [n_batch, n_v * d_v]: output gate */
+	dd_slice_f32 sdn_gb;   /* [n_batch, 2 * n_v]: each head's decay, then its write strength */
+	dd_slice_f32 sdn_out;  /* [n_batch, n_v * d_v] */
+
+	/* Mixture-of-experts scratch; empty for dense models. */
+	dd_slice_f32 smoe_in;      /* [n_batch, n_embd]: expert input (pre_ffw_norm_2) */
+	dd_slice_f32 smoe_out;     /* [n_batch, n_embd]: weighted sum of expert outputs */
+	dd_slice_f32 smoe_rows;    /* [n_batch, n_embd]: inputs gathered for one expert */
+	dd_slice_f32 smoe_down;    /* [n_batch, n_embd]: one expert's outputs */
+	dd_slice_f32 smoe_gate_up; /* [n_batch, 2 * max_ff_exp] */
+	dd_slice_f32 smoe_router;  /* [n_embd]: router input of one token */
+	dd_slice_f32 smoe_probs;   /* [n_expert] */
+	dd_slice_f32 smoe_weight;  /* [n_batch, n_expert_used] */
+	dd_slice_i32 smoe_expert;  /* [n_batch, n_expert_used]: chosen experts */
+	dd_slice_i32 smoe_pairs;   /* [n_batch]: the (token, slot) pairs that chose one expert */
+
+	/* MTP drafter scratch; empty for other models. */
+	dd_slice_f32 sdraft_in;     /* [2 * n_embd_target]: [target embedding | hidden] */
+	dd_slice_f32 sdraft_logits; /* [n_vocab] */
+
+	int32_t n_batch;       /* most tokens one forward pass may take */
+	int32_t n_head_max;    /* query heads in the widest layer */
+	int32_t n_attn_slots;  /* scores slots: how many chunks of attention work run at once */
+	size_t attn_slot;      /* floats per slot */
+	int32_t n_attn_blocks; /* the most blocks one query's keys span */
+	size_t bytes;          /* K/V storage and the recurrent state, the scratch not counted */
 };
 
-// Tokens per prefill batch. Large enough to amortise a weight pass over
-// many tokens, small enough that the batch's activations stay in L2.
-constexpr int MODEL_PREFILL_BATCH = 16;
+/* The sizes of one cache, for a session's block. Its bytes are exact from a 16-byte aligned arena, so a session sizes
+ * its block as the sum of its plans' bytes and its own parts. */
+typedef struct llmcpu_model_kv_plan
+{
+	int32_t n_ctx;
+	int32_t n_batch; /* at least 1 */
+	bool kv_bf16;    /* the K/V element type: BF16, or F32 */
+	int32_t n_slots; /* attention slots: the thread count, at least 1 and at most LLMCPU_MAX_THREADS */
+	size_t bytes;    /* what llmcpu_model_kv_carve() takes from the arena */
+} llmcpu_model_kv_plan;
 
-// kv_f32 keeps K/V as F32 rather than BF16, at twice the memory.
-bool model_kv_init(const llmcpu_model& m, model_kv_cache& cache, int n_ctx, int n_batch, bool kv_f32 = false);
+/* Plans a cache of `n_ctx` positions and `n_batch` tokens per pass for `m`, with K/V as F32 when kv_f32, and attention
+ * slots for n_threads threads. Fails with DD_INVALID_ARGUMENT when n_ctx is not positive, and with
+ * DD_NO_MEMORY when the sizes overflow. `plan` is written only on success. */
+dd_status llmcpu_model_kv_plan_make(const llmcpu_model* m, int32_t n_ctx, int32_t n_batch, bool kv_f32,
+                                    uint32_t n_threads, llmcpu_model_kv_plan* plan, dd_error* error);
 
-// Move cur_pos back to `pos` (<= cur_pos), keeping the K/V below it. A ring
-// buffer may have overwritten keys that position needs, when it is more
-// than max_rewind below the highest position written; then this returns
-// false and changes nothing, and the caller goes back to 0 instead (which
-// always succeeds). Recurrent state is not touched: see model_state_restore.
-bool model_kv_rewind(model_kv_cache& cache, int pos);
+/* Carves `cache` from `arena` as `plan` says: its parts in the order the plan measured them, zeroed, with
+ * cur_pos 0, saved_pos -1 and no drafter link. The plan's bytes must fit in the arena (a fixed arena checked by the
+ * caller, or a growable one). On failure the arena is marked failed and *cache is unchanged. */
+dd_status llmcpu_model_kv_carve(const llmcpu_model* m, const llmcpu_model_kv_plan* plan, dd_arena* arena,
+                                llmcpu_model_kv_cache* cache, dd_error* error);
 
-// A model with Gated DeltaNet layers keeps a recurrent state that cannot be
-// cut back as K/V can (see model_kv_cache). model_state_save() copies it,
-// with cur_pos; model_state_restore() puts both back, and returns false
-// when nothing was saved. For other models neither does anything.
-bool model_is_recurrent(const llmcpu_model& m);
-void model_state_save(model_kv_cache& cache);
-bool model_state_restore(model_kv_cache& cache);
+/* Makes `dcache` (carved for `drafter` from a plan of the target's n_ctx and one token per pass) read `tcache`, the
+ * target's cache, which must stay put while in use. Fails with DD_UNSUPPORTED, naming both models, when
+ * the drafter was not made for the target. */
+dd_status llmcpu_model_draft_link(const llmcpu_model* drafter, const llmcpu_model* target,
+                                  llmcpu_model_kv_cache* tcache, llmcpu_model_kv_cache* dcache, dd_error* error);
 
-// Run `n_tok` consecutive tokens (n_tok <= cache.n_batch) at positions
-// [pos0, pos0 + n_tok), pos0 == cache.cur_pos, appending their K/V and
-// advancing cache.cur_pos. Afterwards model_last_hidden() is the final
-// hidden state of the last token, the input to the lm_head. A bidirectional
-// model takes its whole sequence in one call, from position 0.
-bool model_forward(const llmcpu_model& m, model_kv_cache& cache, const int* tokens, int n_tok, int pos0);
-const float* model_last_hidden(const llmcpu_model& m, const model_kv_cache& cache, int n_tok);
+/* Moves cur_pos back to `pos` (at most cur_pos), keeping the K/V below it. A ring buffer may have overwritten keys that
+ * position needs, when it is more than max_rewind below the highest position written; then this returns false and
+ * changes nothing, and the caller starts again from 0 instead (which always succeeds). The recurrent state is not
+ * touched: see llmcpu_model_state_restore(). */
+bool llmcpu_model_kv_rewind(llmcpu_model_kv_cache* cache, int32_t pos);
 
-// The keys that the query at `pos` attends to, [*first, *last], in a
-// sequence whose keys fill [0, n_seq). A causal model sees its prefix up to
-// `pos` (an MTP drafter's query, at the position after the keys, sees them
-// all), and a sliding layer (window > 0) only the last `window` positions
-// up to `pos`. A bidirectional model sees the whole sequence, and a sliding
-// layer only |key - pos| <= window / 2.
-void model_attn_span(bool causal, int window, int pos, int n_seq, int* first, int* last);
+/* A model with Gated DeltaNet layers keeps a recurrent state that cannot be cut back as K/V can. state_save copies it,
+ * with cur_pos; state_restore puts both back, and returns false when nothing was saved. For other models neither does
+ * anything. */
+bool llmcpu_model_is_recurrent(const llmcpu_model* m);
+void llmcpu_model_state_save(llmcpu_model_kv_cache* cache);
+bool llmcpu_model_state_restore(llmcpu_model_kv_cache* cache);
 
-// The most tokens model_embed() looks at; longer input is cut.
-constexpr int MODEL_EMBED_MAX_TOKENS = 8192;
-
-// An embedding model's vector for `text`: the text between the model's
-// BOS and EOS (cut to fit its context), run through the model with
-// bidirectional attention, pooled, projected, cut to its first `n_out`
-// values and scaled to unit length. Allocates its own context. On failure
-// records the reason with llmcpu_fail() and returns false.
-bool model_embed(const llmcpu_model& m, const std::string& text, float* out, int n_out);
-
-// Pool `n_tok` rows of `n` floats (token-major) into `out`, as `pooling` says.
-void model_pool(model_pooling pooling, const float* rows, int n_tok, int n, float* out);
-
-// Scale the first `n` values of `x` to unit Euclidean length (left as they
-// are when they are all zero).
-void model_l2_normalize(float* x, int n);
-
-// lm_head: logits (n_vocab floats, soft-capped) for a final hidden state.
-void model_logits(const llmcpu_model& m, const float* hidden, float* logits);
-
-// lm_head for the first `n` final hidden states the last model_forward()
-// left in `cache`, in one pass over the weights: n rows of n_vocab logits,
-// soft-capped if `soft_cap`. Each row is what model_logits() gives for that
-// hidden state alone (Q8_0 and Q4 weights).
-void model_logits_batch(const llmcpu_model& m, model_kv_cache& cache, int n, float* logits, bool soft_cap);
-
-// MTP drafting with a Gemma 4 "assistant" drafter. model_draft_init sets up
-// `dcache` to read `tcache`, the target's cache (both must stay put while
-// in use); false, with the reason, when the drafter was not made for the
-// target.
-bool model_draft_init(const llmcpu_model& drafter, const llmcpu_model& target, model_kv_cache& tcache,
-                      model_kv_cache& dcache);
-
-// One draft step at position `pos`: `token` is the next token, which the
-// target has not evaluated yet (its cache holds positions [0, pos)), and
-// `h` the target's final hidden state before it, or the previous step's
-// `h_out`. Returns the drafter's guess for the token after `token`, sets *p
-// to the probability it gives that guess, and writes the next step's h to
-// `h_out` (n_embd_target floats; may alias `h`). Every step of one round
-// uses the same `pos`.
-int model_draft_step(const llmcpu_model& drafter, const llmcpu_model& target, model_kv_cache& dcache, int token,
-                     const float* h, int pos, float* h_out, float* p);
-
-// argmax of the logits without soft-capping them (it is monotonic).
-// `scratch` must hold n_vocab floats; the BF16 path streams instead.
-int model_argmax(const llmcpu_model& m, const float* hidden, float* scratch);
-
-// Dtype-dispatching building blocks, exposed for diagnostics.
-void model_gemv(const llmcpu_tensor* W, const float* x, float* y);
-void model_embed_row(const llmcpu_tensor* T, float* y, int token, size_t n, float scale);
+#endif

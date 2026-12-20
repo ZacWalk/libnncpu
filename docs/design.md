@@ -1,1055 +1,449 @@
-# libnncpu — design
+# libnncpu design
 
-This is the single source of truth for how llmcpu is put together. `README.md`
-is the front page (what it is, how to build, how to run), `docs/llmcpu.md` the
-guide to using it, and `AGENTS.md` holds the house rules for making changes;
-all defer here for design detail.
+libnncpu holds two C17 libraries for AI on the CPU. Neither makes a system call, holds an allocator of its own or
+creates a thread; both follow [c.md](../../dd/docs/c.md#the-language),
+[memory.md](../../dd/docs/memory.md#the-rules) for blocks, scratch and results,
+[threads.md](../../dd/docs/threads.md#the-rules) for the dispatch, and
+[dd-h.md](../../dd/docs/dd-h.md#the-statuses) for the statuses. This document records what is particular to them, and
+why. **llmcpu** runs language models from GGUF files with kernels it JIT-compiles for x86-64: the application maps the
+file, passes an allocator and scratch arenas, spreads the work through a `dd_dispatch`, and supplies executable memory,
+a clock and a log through `llmcpu_host`. **mlp** is a multilayer perceptron in binary32 whose order of operations is
+fixed, so a ReLU network gives the same bits on every platform; its caller supplies the seed, the memory and a
+checkpoint's bytes. [llmcpu.md](llmcpu.md) is the app's guide, and [models.md](models.md) the models'.
 
-The repository is `libnncpu`. The implementation is named llmcpu throughout:
-the `libllmcpu` target, `src/libllmcpu`, the `llmcpu_*` API and the `llmcpu`
-executable. [nncpu](https://github.com/ZacWalk/nncpu) is a Rust port that keeps
-the same in-memory weight layouts. The repository's other library, mlp, the
-multilayer perceptron, has its own design document, [mlp.md](mlp.md).
+## The parts
 
----
-
-## 1. What llmcpu is
-
-llmcpu JIT-compiles the hot operations of a transformer into machine-code blobs
-specialized to the host CPU and the model's exact shapes, then runs Gemma,
-Llama and Qwen GGUF inference end-to-end on its own minimal tensor runtime:
-chat and completion (Gemma 3 and 4, including the 26B A4B mixture of
-experts, FunctionGemma and TranslateGemma; Qwen 2, 2.5 and 3; and Qwen 3.5,
-3.6 and 3.8, whose Gated DeltaNet layers carry a recurrent state), text
-embeddings (EmbeddingGemma 1 and 2), and speculative decoding with Gemma 4's
-multi-token-prediction drafters.
-
-Deliberate constraints, because this is a learning project:
-
-- **No third-party JIT library.** No AsmJit, no xbyak, no LLVM. Every byte of
-  emitted code comes from the hand-rolled encoders in `emitter_x64.cpp` and
-  `emitter_avx2.cpp`.
-- **No ML framework, no BLAS.** All kernels are ours.
-- **AVX2 + FMA only.** No AVX-512, in codegen or intrinsics. Detected at
-  startup; the process refuses to run on older CPUs. The check, and every
-  public function that needs no model, live in `baseline.cpp`, which is built
-  without AVX flags, so on an older CPU `llmcpu_model_load()` fails with
-  `LLMCPU_ERR_UNSUPPORTED_CPU` instead of faulting. libllmcpu is built without
-  `/GL`, both so an installed `llmcpu.lib` links with other MSVC versions and so
-  link-time inlining cannot carry AVX2 code into that gate.
-- **Two source components, one app binary.** The reusable library is in
-  `src/libllmcpu`; the CLI app and its tests are in `src/appllmcpu`. The app binaries
-  are `llmcpu(.exe)` release and `llmcpu-d(.exe)` debug.
-- **Windows x64 and Linux x64 from one tree.** All OS calls sit behind
-  `sys.h`, implemented twice (`sys_win.cpp`, `sys_linux.cpp`).
-
-The OS layer also owns app services that require native APIs: console code
-pages and input, UTF-8 arguments, interrupt handling, model downloads and
-atomic file replacement. `appllmcpu/platform.cpp` adapts the app's
-interrupt-scope and progress callbacks to `sys.h`; it calls no native API
-itself.
-
-## 2. Layer cake
-
-```
-appllmcpu: main / CLI / chat + translate / embeddings / model picker / downloader / platform UI / tests
-   |
-libllmcpu: public C API (llmcpu.h)
-   |
-model.cpp + tokenizer.cpp + session.cpp    model, tokenization, conversation
-   |
-nn_ops.cpp             SIMD kernels + sleeping worker pool + JIT dispatch
-   |
-jit_ops.cpp            specialized kernel builders
-   |
-emitter_avx2.cpp / emitter_x64.cpp         instruction encoders
-   |
-jit_buffer.cpp + sys_win.cpp / sys_linux.cpp   executable memory + OS services
-```
-
-`runtime.cpp` provides the dtype table, tensor descriptors and sizes, timers,
-and the profiler; errors and logging are in `baseline.cpp`. `gguf.cpp` parses
-GGUF v2/v3 directly from its mapping.
-
-`libllmcpu` exposes one plain-C header, `llmcpu.h`; other headers under `src/libllmcpu`
-are implementation details. It can be consumed with `add_subdirectory` or
-installed for `find_package(llmcpu CONFIG)`. Models are immutable after load and
-can be shared across sessions; each session owns its conversation and KV
-cache, and is single-threaded except for cancellation. Sessions share one
-process-wide worker pool. `llmcpu_embed()` needs no session: it reads the model
-and allocates its own working memory, so any number of threads may embed at
-once. The plain-C examples show the API end to end: `examples/minimal.c` (one
-chat message), `examples/embed.c` (semantic search) and
-`examples/function_call.c` (a FunctionGemma call and its result).
-
-When no model is present, the app offers its download catalogue interactively.
-It searches `./models`, `~/.lmstudio/models` and `~/models`; downloads go to
-`./models` if it exists, otherwise `~/models` (or `./models` if no home
-directory is available). Downloads are checked for exact size and GGUF magic,
-and interrupted `.part` files can be resumed. The picker leaves out vision
-projectors (`mmproj-*`) and drafters (`mtp-*`, `dflash-*`), which cannot run
-on their own; a Gemma 4 model picks up its `mtp-<model>*.gguf` drafter
-automatically when one is beside it or in those folders, and the chat
-suggests the catalogue entry when one is not.
-
-The app adapts to the model it loaded: a text-embedding model gets the
-embedding mode (`embed.cpp`: a similarity explorer when typing, one JSON
-array per line when piped), TranslateGemma gets a hint for `--translate`, and
-everything else gets the chat REPL.
-
-**There is no computation graph.** `model.cpp` calls kernels directly, in
-order, against scratch buffers pre-allocated in the session's KV cache. Do
-not add a graph or op-dispatch layer without a concrete need.
-
-## 3. Data types
-
-| enum | from the file | in memory | used for |
-| --- | --- | --- | --- |
-| `LLMCPU_TYPE_F32` | F32, else decoded | mmap in place, else loader-owned buffer | every 1-D tensor (norms, biases, RoPE factors), and small matrices whose precision steers the model: the MoE router, Gated DeltaNet's decay and write-strength rows and its convolution taps |
-| `LLMCPU_TYPE_BF16` | BF16, else decoded | mmap in place, else loader-owned buffer | weights when `--bf16`; matrices whose rows are not whole 32-element blocks |
-| `LLMCPU_TYPE_Q8_0` | — | loader-owned buffer | weights by default |
-| `LLMCPU_TYPE_Q4_S` | — | loader-owned buffer | weights when `--q4` |
-
-F16 tensors are always decoded: `LLMCPU_TYPE_F16` is in the dtype table, but the
-loader never produces it.
-
-Activations and the residual stream are always F32. The KV cache is BF16 by
-default (`llmcpu_session_params.kv_type`, `--kv-f32` for F32): keys and values
-are rounded once as they are appended and widened with the same
-`vpmovzxwd` + `vpslld 16` pair as BF16 weights when attention reads them.
-That halves the cache and attention's read traffic. Against llama.cpp's
-logits for Qwen3.5-0.8B, the mean KL divergence is 1.2e-6 with a BF16 cache
-(1e-12 with F32), and every top-1 token is the same. Embedding models keep an
-F32 cache — the whole sequence is one batch there, so the cache is scratch,
-not state.
-
-Bytes per weight, which is the only number that matters for decode:
-
-| format | layout per 32 weights | bytes/weight |
+| Target | Folder | What it is |
 | --- | --- | --- |
-| BF16 | 64 B | 2.0 |
-| Q8_0 | 32 B quants + 2 B scale | 1.0625 |
-| Q4_S | 16 B nibbles + 2 B scale + 2 B bias | 0.625 |
+| `libllmcpu` (`llmcpu::llmcpu`) | src/libllmcpu | the language-model runtime, x86-64 only; its API is llmcpu.h |
+| `mlp` (`mlp::mlp`) | src/libmlp | the perceptron, on any platform; its API is mlp.h |
+| `llmcpu_app`, `llmcpu` | src/appllmcpu | the command-line app on libdesktop's `sys` and `web`; `llmcpu-d` in Debug |
+| `llmcpu-minimal`, `llmcpu-embed`, `llmcpu-function-call` | examples | a chat, a semantic search, a function call |
+| `fashion_mnist` | examples/fashion_mnist | mlp learning Fashion-MNIST |
+| `libnncpu_example_host` | examples | the examples' allocator, mapped files, clock and executable memory |
+| `llmcpu_tests`, `llmcpu_app_tests`, `mlp_tests` | tests | the suites; none needs a model, real data or the network |
 
-**All block metadata is BF16, not FP32 or FP16.** FP32 would cost 11% of
-Q8_0's bytes and 33% of Q4's. FP16 would be the obvious replacement,
-but a block scale can be arbitrarily small — K-quant super-block scales
-routinely land in FP16's subnormal range, which is exactly what the
-`fp16_subnormal_dequant` regression test exists to catch. BF16 keeps FP32's
-exponent range so it cannot flush, and it decodes with two instructions
-(`vpbroadcastw` + `vpslld 16`) rather than needing F16C.
+- **The options**: `LIBNNCPU_LLM` and `LIBNNCPU_MLP`, both on, choose the libraries. CMake refuses llmcpu on anything
+  but an x86-64 build, and `-DLIBNNCPU_LLM=OFF` builds mlp alone, as [price-app](../../price-app) does for its DQN
+  agent's network. `LIBNNCPU_APPS`, on, builds the app and its tests, and libdesktop with them, when libnncpu is the
+  top-level project. `LLMCPU_BUILD_EXAMPLES` and `MLP_BUILD_EXAMPLE` are off unless a preset turns them on, as this
+  repository's presets do; `LIBNNCPU_SANITIZE` builds with ASan
+  ([testing.md](../../dd/docs/testing.md#sanitizers-and-analysis)).
+- **llmcpu's two halves**: the SIMD sources build with `/arch:AVX2`, or `-mavx2 -mfma -mf16c`. llmcpu_base.c,
+  baseline.c and the fenced CPUID and atomic files build without them, so [the CPU gate](#the-cpu-gate) runs on any
+  x86-64. The source lists are explicit: a new file does nothing until CMakeLists.txt names it.
+- **No fast-math** for llmcpu: it would let the compiler reorder the reductions whose order keeps a batch row's bits
+  equal to decoding's ([Batches](#batches)). Measured against `/fp:fast`, decoding is no slower and prompt processing
+  about 2% slower.
+- **No `/GL`** for llmcpu: its objects link only with the toolset that built them, which would make an installed
+  llmcpu.lib unusable elsewhere, and inlining across files could carry AVX2 code into baseline.c's check.
+- **mlp's private flags**, `/fp:precise` or `-ffp-contract=off -fno-fast-math`, keep fused multiply-adds and
+  reassociation out of its arithmetic whatever flags a consumer builds the rest with ([Determinism](#determinism)).
 
-BF16 carries 8 significand bits, so a scale is exact to ~0.4%. Against Q4's
-3.3% quantization step that is invisible, and even for Q8_0 the per-block
-scale error is random across blocks and averages out over a dot product
-— a Q8_0 model with BF16 scales continues a prompt token for token as one
-with F32 scales does.
+**llmcpu's files** each open with a comment saying what they read and write:
 
-### Q8_0 split layout (llmcpu-specific)
+| File | What it holds |
+| --- | --- |
+| llmcpu.h, llmcpu.c | the public API, and its glue: every function takes a model or a session |
+| baseline.c | the version, the CPU check, the defaults and the gates: what runs on any x86-64 |
+| cpuid_win.c, cpuid_posix.c, atomic_win.c, atomic_posix.c | the fenced CPUID and atomics |
+| llmcpu_base.c | the trap that stops the program on a broken invariant |
+| gguf.c | the GGUF index, parsed in place |
+| tokenizer.c | SentencePiece, GPT-2 byte-level BPE and ▁ BPE; the Gemma, Gemma 4, Llama 3 and ChatML chat formats |
+| model.c | the model's block and its loader, the KV plan, the cache's rules, the gemv's dispatch by type |
+| model_forward.c | the forward pass, MTP drafting and embeddings |
+| session.c | the session: its context, generation, sampling and speculative decoding |
+| nn_ops.c | the kernels in plain C, their dispatch and parallel split, the quantizers |
+| nn_ops_attn.c | attention's split over the threads, and its merges |
+| nn_ops_avx2.c | the FMA and reduction kernels: the only file with intrinsics |
+| jit_kernel.c, jit_ops.c, jit_buffer.c | the kernels' cache, their builders, the executable region |
+| emitter_x64.c, emitter_avx2.c | the x86-64 and VEX encoders |
+| emitter_x64_win.c, emitter_x64_posix.c | the calling convention's shim |
+| runtime.c | the data types and the profiler |
 
-Standard ggml Q8_0 interleaves a fp16 scale with each 32-byte quant block.
-llmcpu instead keeps one allocation per tensor holding
+**mlp's files**: mlp.c checks every argument and carves the block, network.c holds the arithmetic, checkpoint.c a
+checkpoint's bytes, mlp_model.h the block's layout (internal) and mlp_base.c the trap.
 
-```
-int8  qs[rows * cols]                 <- tensor->data points here
-bf16  scales[rows * cols / 32]        <- at (uint8_t*)data + rows*cols
-```
+**The app's files**: main.c checks the CPU, sets up the console and Ctrl-C and runs the mode the options name; app.c
+makes and closes the app's state and gives the models their host table and config; cli.c reads the options; chat.c and
+embed.c run the models; models.c, model_catalog.c and download.c find, offer and fetch them; host.c gives llmcpu its
+threads and host table; platform.c holds Ctrl-C, paths and files on `sys`; ui.c the console; devtools.c the inspection
+modes, through libllmcpu's internal headers; native_win.c and native_posix.c are fenced.
 
-Row-major, one BF16 scale per 32-element block. The split keeps the JIT
-inner loop free of per-block unpacking: it can broadcast the scale and
-stream `qs` contiguously.
+## Data
 
-Quantization is absmax per block: `scale = max(|w|)/127`,
-`q = round(w/scale)` clamped to `[-127, 127]`. The scale is rounded to
-BF16 *before* the values are quantized against it, so the encoder targets
-exactly the number the kernel will multiply by.
+### llmcpu's blocks
 
-### Q4_S split layout
+**A model is one block and one executable region.** The block holds the model, the file's index, the tokenizer
+tables, the tensor descriptors, the layers, the kernels' table and every decoded weight, each part aligned to
+`LLMCPU_BLOCK_ALIGN` (16); the region holds the kernels ([The JIT](#the-jit)). F32 tensors, and BF16 ones under
+`LLMCPU_WEIGHTS_BF16`, are used where they lie in the file, and names are views into it, so the file must outlive the
+model and every session of it. llmcpu never writes it.
 
-Same idea one step further, and asymmetric because 4 bits cannot afford to
-waste a sign:
+**The loader is one body run twice** (`load_run`). A measuring run lays the parts out in the caller's scratch without
+decoding a weight, so what it uses is the block's size: that is `llmcpu_model_size`. A filling run carves the same
+parts from the caller's block, decodes the weights over the dispatch and prepares the kernels. Both refuse the same
+files with the same reasons, so a file that cannot load is refused before its block is allocated. On failure `*out` is
+unchanged and nothing is held.
 
-```
-uint8 qs[rows * cols / 2]             <- tensor->data; nibbles
-bf16  scales[rows * cols / 32]        <- at data + rows*cols/2
-bf16  biases[rows * cols / 32]        <- after scales
-```
-
-Reconstruction is `w = scale * q + bias` with `q` an unsigned nibble in
-`[0, 15]`; the quantizer sets `scale = (max-min)/15`, `bias = min` per
-32-element block. An absmax/symmetric scheme would throw away a bit of
-range for no saving.
-
-Nibble order inside a block: byte `i` holds element `i` in its low nibble
-and element `i+16` in its high nibble. That is what lets one `vpmovzxbd`
-and a shift or two (`vpslld 28` + `vpsrld 28` for the low nibble, `vpsrld 4`
-for the high) yield two independent 8-element groups with no shuffles.
-
-The bias term is deliberately **not** in the JIT kernel. Expanding the dot
-product,
-
-```
-sum_k w_k x_k = sum_b [ scale_b * sum_{k in b} q_k x_k  +  bias_b * S_b ]
-                                                            ^^^^^^^^^^^
-         where S_b = sum_{k in b} x[k] depends only on x, not on the row
-```
-
-so the whole correction is one f32 dot of the row's biases against a
-`cols/32`-element prefix computed once per gemv (`llmcpu_block_sums_f32`).
-That keeps the kernel to four arguments and off the awkward path of
-horizontally reducing per block.
-
-Quality: 4-bit output stays fluent and on-topic but does diverge from the
-Q8_0 token stream within a few tokens. It is a real accuracy trade, not a
-free win — which is why Q8_0 remains the default.
-
-### Load-time decode
-
-Packed on-disk types are decoded exactly once, at load, into the Q8_0 split
-layout (default), Q4_S (`--q4`) or BF16 (`--bf16`):
-
-| ggml type | block | path |
+| What | Whose | Must last |
 | --- | --- | --- |
-| F16 (1) | 1 elem / 2 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q4_0, Q4_1 (2, 3) | 32 elems / 18, 20 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q5_0, Q5_1 (6, 7) | 32 elems / 22, 24 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q8_0 (8) | 32 elems / 34 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q4_K (12) | 256 elems / 144 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q5_K (13) | 256 elems / 176 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
-| Q6_K (14) | 256 elems / 210 B | → F32 → llmcpu Q8_0, Q4_S or BF16 |
+| the GGUF file | the application's mapping, never written | as long as the model and its sessions |
+| the host table, the dispatch | copied in; their functions and ctx are the application's | as long as the model |
+| a model's block | the caller's, or from its allocator (`llmcpu_model_create`) | until `llmcpu_model_destroy` |
+| the kernels' region | the host's executable memory | until `llmcpu_model_destroy` gives it back |
+| a session's block | the caller's or its allocator's; it never moves | until `llmcpu_session_destroy` |
+| what a session names: the model, `draft_model`, `perf` | the application's | as long as the session |
+| scratch | the caller's arena | the call: restored to its mark before it returns |
 
-The 32-element types matter even in K-quant files: a matrix whose rows are
-not whole 256-element super-blocks cannot be K-quantized, so converters fall
-back to them (Gemma 4 26B A4B's 704- and 2112-wide expert and MLP rows are
-Q5_0 and Q8_0 inside a Q4_K_M file).
+**A session is one block**: the session, its K/V cache and its drafter's, its recurrent state, the forward scratch,
+the context and the sampler. `llmcpu_model_kv_plan_make` plans the caches, `llmcpu_model_kv_carve` lays them out, and
+`llmcpu_model_draft_link` points the drafter's cache at its target's (`kv_ext`), which is why the block must not move.
+Its size depends on the dispatch's width, which sizes the attention scratch, and on nothing per token, so
+`llmcpu_session_eval` and `llmcpu_session_generate` take no scratch. `system_prompt` is copied in. Embedding models and
+drafters have no sessions (`DD_UNSUPPORTED`): `llmcpu_embed` takes the tokens and a cache the size of the text from
+scratch, so any number of threads may embed with one model at once, each with an arena of its own.
 
-The decode runs in 16384-element chunks (a multiple of both 32 and 256, so a
-source block never straddles a chunk). This matters: a whole-tensor F32
-staging buffer for `token_embd` on a 4B model is ~2.7 GB.
+**Scratch** is taken by `llmcpu_model_size`, `llmcpu_model_init`, `llmcpu_model_create`, `llmcpu_tokenize`,
+`llmcpu_session_chat`, `llmcpu_session_translate` and `llmcpu_embed`
+([memory.md](../../dd/docs/memory.md#arenas-scratch)). **Results** are views or the caller's buffers:
 
-Crucially the intermediate BF16 image is **never materialised** when
-quantizing — the chunk goes F32 → Q8_0 directly. Loading a 2.3 GB Q4_K_M
-4B model peaks at about 6.5 GB resident with Q8_0 weights and 4.9 GB with
-`--q4`, the file's mapped pages included; staging a whole-tensor BF16 image
-first would take about 13 GB.
+| Result | Valid |
+| --- | --- |
+| `llmcpu_token_piece` | while the model is: a view into it |
+| `llmcpu_token_text`; `llmcpu_model_info`'s `name` and `architecture` | while the file is: views into it |
+| `llmcpu_session_logits` | until the session's next call; empty before anything is evaluated |
+| text given to `on_text` and `on_thinking` | during the call: whole UTF-8 characters, U+FFFD for bad bytes |
+| `llmcpu_tokenize`, `llmcpu_perf_report` | the caller's buffer; `DD_TOO_SMALL` gives the size needed, nothing written |
+| `llmcpu_perf` | the application's, zeroed; a session adds to it only during its own calls |
 
-BF16 tensors are mapped in place only under `--bf16`. Otherwise they take the
-same chunked decode into Q8_0 or Q4_S as every other source type, so there is
-no separate quantization pass.
+### mlp's block
 
-### `token_embd` is quantized too
+**A model is one block that refers to itself only by offsets**: `struct mlp_model`, then its arrays - the parameters,
+the gradients, `first_moment` (Adam's m, or SGD's velocity), `second_moment` (Adam only), the deltas' scratch, and the
+activations of up to `max_batch` samples last - each an offset and a length, so nothing in the block points into it.
+It moves by a copy, which is how `mlp_model_grow` makes room for a larger batch: a model already big enough is left as
+it is, and any other moves with its parameters, optimizer state, pending gradients and kept batch. A block that
+overlaps the old one is refused with `DD_INVALID_ARGUMENT`, and on failure the model is unchanged and still usable.
+`mlp_model_size` is 0 for a configuration that describes no network, and `mlp_model_size_for_batch` sizes a grown one.
 
-`token_embd` doubles as the input embedding table and (unless the model ships
-a separate `output`) the lm_head. Both readers are dtype-aware —
-`model_embed_row` for the row lookup, `model_gemv` for the projection — so it is
-quantized like any other weight. This matters a lot: the lm_head is ~30% of
-decode time on Gemma (vocab = 262144), and leaving it BF16 would forfeit most
-of the Q8_0 win.
+**The kept batch** is the one state that passes between calls:
 
-## 4. The JIT
+- `mlp_forward` keeps what each layer computed, for `mlp_backward`; any forward call, failed or not, forgets the batch
+  kept before. Outputs may be the inputs' memory. A batch over `max_batch` is `DD_LIMIT`.
+- `mlp_backward` uses the kept batch up, adding its gradients to those pending; with none kept, or a different number
+  of samples, it is `DD_INVALID_ARGUMENT`.
+- `mlp_step` applies the mean of the pending gradients, clears them and forgets the kept batch; with none pending it
+  does nothing. A mean that is not finite is discarded unapplied, with `DD_MALFORMED`, and the kept batch stays.
+- `mlp_set_parameters` and `mlp_copy_from` forget the kept batch and the pending gradients; `mlp_copy_from` takes a
+  model of the same widths and activations, and keeps the target's learning rate and optimizer state.
 
-### Why JIT at all
+`mlp_parameters`, `mlp_set_parameters` and `mlp_gradients` share one order: for each layer after the first, its weights
+by input - every weight from input 0, one per output, then those from input 1 - then its biases.
 
-Every gemv in a transformer has fixed `rows` and `cols` for the life of the
-process. Baking them as 32-bit immediates removes the loop bounds check,
-lets the inner loop be unrolled to exactly the right shape, and lets the
-row-stride add be a constant. There is no runtime shape dispatch in the
-emitted code — the kernel *is* the shape.
+### The app's state
 
-### ABI
+`app_state` (app.h) is a static in main.c, its memory from `sys_heap_allocator()`: the options, a `run` arena for the
+command line, a growable `scratch` arena in chunks of `APP_SCRATCH_CHUNK` (1 MB), the `app_host`, the Ctrl-C state,
+the profile, the paths, the model and its drafter - each an `app_model` of the file's `sys_mapping`, the model and its
+`llmcpu_model_info` - the session and the console. `app_map_file` maps a GGUF file read-only. `app_state_close`
+releases it newest first: the session, then the drafter and the model, each destroyed before its file is unmapped,
+then the pool, then the arenas.
 
-Kernels are written assuming the **Windows x64** convention: integer args in
-RCX, RDX, R8, R9. On Linux every builder calls
-`x64_emitter::emit_win64_arg_shuffle(n_int_args)` first, which emits the
-SysV → Win64 register moves (and is a no-op on Windows). One set of encoders
-serves both platforms.
+## Threads
 
-Register discipline:
+**llmcpu creates no thread** ([threads.md](../../dd/docs/threads.md#the-rules)). Its work goes through the model's
+dispatch, copied from its config: `llmcpu_run` runs one task on the calling thread and more through
+`dd_dispatch_run`, which runs them on the caller when the dispatch has no `run`. `llmcpu_threads` caps the dispatch's
+width at `LLMCPU_MAX_THREADS` (64), the number of per-task bests the greedy argmax keeps. A task writes only what its
+index owns, so the bits never depend on which thread ran it; the argmax merges its tasks' bests in task order, a tie
+going to the lower row.
 
-- Prefer volatile registers: RAX, RCX, RDX, R8–R11, XMM0–XMM5.
-- Builders that use RSI/RDI save and restore them. Kernels do not make calls,
-  so they do not need to create outgoing shadow space or align RSP for a call.
-  Kernels that use XMM6–XMM15 save and restore their low 128 bits, which
-  Win64 treats as nonvolatile: XMM6/XMM7 in the Q4 single-row kernel, all ten
-  in the three-token kernels.
-- **`vzeroupper` before every `ret`.** Non-negotiable — otherwise the
-  caller's SSE code eats a transition penalty.
+`tasks_for` shares a range out over min(threads, items) tasks where its site's condition holds, and runs it as one task
+otherwise; `split_range` splits it evenly, the remainder over the lowest tasks.
 
-Document register usage in a comment block at the top of each builder.
-
-### Kernels
-
-| builder | shape | notes |
+| Work | Shared out when | Over |
 | --- | --- | --- |
-| `llmcpu_build_dot_f32` | runtime `n` | reference/test kernel |
-| `llmcpu_build_gemv_f32` | rows, cols baked | reference/test kernel |
-| `llmcpu_build_gemv_bf16w_f32x` | rows, cols baked | 4 accumulators when `cols % 32 == 0` |
-| `llmcpu_build_gemv_bf16w_f32x_4row` | rows (×4), cols baked | shared x-tile across 4 rows |
-| `llmcpu_build_gemv_q8_0_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
-| `llmcpu_build_gemv_q4_s_f32x_1row` | cols baked | caller walks rows; 4 accumulators |
-| `llmcpu_build_gemv_q8_0_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
-| `llmcpu_build_gemv_q4_s_f32x_3tok` | cols baked | one row × 3 tokens; prefill |
-
-BF16 → F32 in JIT is a free shift, not a lookup:
-
-```
-vpmovzxwd ymm, [m128]    ; 8 u16 -> 8 u32, zero-extended
-vpslld    ymm, ymm, 16   ; bf16 bits become the high half of the f32
-```
-
-Q8_0 → F32 is `vpmovsxbd` (8 i8 → 8 i32) + `vcvtdq2ps` + `vmulps` by the
-broadcast block scale, then `vfmadd231ps` against x.
-
-Q4_S → F32 widens one 8-byte load into two 8-element groups:
-
-```
-vpmovzxbd y5, [rcx + rax]      ; bytes 0..7 -> 8 u32
-vpslld    y7, y5, 28
-vpsrld    y7, y7, 28           ; low nibbles  = elements 0..7
-vpsrld    y5, y5, 4            ; high nibbles = elements 16..23
-```
-
-One counter drives both streams in the Q4 kernel: `rax` walks the packed
-byte offset, and since 16 quant bytes cover 32 floats, the x address is
-exactly `[rdx + rax*8]`.
-
-### Four accumulators, and why the register budget is tight
-
-Each block issues four FMAs. Pointed at a single accumulator they form a
-dependency chain, and FMA latency on Zen 3 is 4 cycles, so a block costs
-~16 cycles no matter how much memory bandwidth is spare. For Q4 that is
-20 bytes per 16 cycles ≈ **5 GB/s per thread**; measured, a one-accumulator
-Q4 kernel manages 4.0, against 25.3 for a plain load loop
-([§8](#the-roofline)). So every gemv kernel keeps four independent
-accumulators, one per FMA of a block.
-
-Splitting across four independent accumulators costs registers, and the
-low-register encoders those kernels use only reach `ymm0`–`ymm7`. Two moves buy the room:
-
-- **x becomes a memory operand on the FMA** (`vfmadd231ps ymm, ymm, m256`)
-  instead of a separate `vmovups` into a register — one fewer instruction
-  and one fewer live register per group.
-- **Q4 drops the `0x0F` mask register**, isolating low nibbles with a
-  `vpslld 28` / `vpsrld 28` pair instead. That trades one held register for
-  one extra instruction, which is the right way round when the constraint
-  is registers.
-
-Q4 then lands exactly on eight: `y0`–`y3` accumulators, `y4` scale,
-`y5`/`y6` the two loaded byte groups, `y7` scratch. Reusing `y7` (and later
-`y5`/`y6`, once each is dead) across groups is free — register renaming
-breaks the write-after-write, so the four FMA chains stay independent.
-
-Measured against one accumulator, interleaved A/B on otherwise identical
-binaries:
-
-| | prefill | decode @2 threads | decode @8 threads |
-| --- | --- | --- | --- |
-| Q8_0 | +40% | +28% | +3.4% |
-| Q4 | +31% | +40% | 0% |
-
-The shape of that table is the point. Prefill is compute-bound, so it takes
-the gain in full; decode at 8 threads on a 16-core machine sits on the
-memory roof either way, so it cannot. What four accumulators buy decode is
-reaching that roof with about half the threads.
-
-The 4-row BF16 variant loads the `x[k..k+7]` tile once and FMAs it into four
-independent row accumulators, cutting x-side bandwidth 4×. Its tail reduces
-four ymm partial sums to four contiguous floats with a 3-`vhaddps` tree plus
-one `vextractf128` + `vaddps`, and stores them with a single 16-byte write.
-
-### Three tokens per row (prefill)
-
-Prefill is compute-bound, and in the 1-row kernels most of the work per
-8 weights is widening them (`vpmovsxbd` / nibble shifts, `vcvtdq2ps`,
-`vmulps` by the scale), not the one FMA. The `_3tok` kernels widen each
-group once and issue its FMA for three tokens, taking `(qs, xs[3], ys[3],
-scales)`. They need all sixteen ymm registers — twelve accumulators, the
-scale, and one weight register (Q8_0) or two byte groups plus scratch (Q4)
-— so they use the emitter's register-general `g_*` encoders (VEX3 for every
-operand, any GPR as base or index) and save `xmm6`–`xmm15` for Win64.
-
-**Each token's sum is bit-identical to the 1-row kernel's**: the same
-`q × scale` product, the same four accumulators fed in the same order, the
-same reduction tree. A batch row therefore gives exactly what decoding that
-token alone gives, which is what keeps MTP verification
-([§6](#speculative-decoding-mtp)) exact; `gemv_batch_matches_rows` checks it
-with `memcmp`. The batch workers run tokens three at a time and finish the
-remainder with the 1-row kernel. They are kept in emitted code rather than
-intrinsics because a compiler under `-ffast-math` may re-associate the
-reduction and break the identity.
-
-### Kernel cache
-
-`jit_kernel_cache` holds one `std::unordered_map` per kernel family, keyed on
-`pack(rows, cols)` (or just `cols` for the 1-row and three-token kernels). Lookups take a
-`std::shared_lock`; only first-time codegen takes the exclusive lock, and the
-map is re-checked under it so a race builds the kernel once. Entries are
-never evicted — a model has a few dozen distinct shapes.
-
-### Executable memory (W^X)
-
-Each `jit_buffer::commit()` allocates dedicated executable pages, writes the
-staged code while writable, then seals the pages read/execute. Published code
-is never made writable again. This avoids permission changes racing with
-concurrent calls, at the cost of page-sized allocation overhead per kernel.
-
-## 5. Threading
-
-A single static pool (`llmcpu_gemv_pool`) of `min(8, CPUs) - 1` workers plus the
-calling thread. Override the total with `LLMCPU_THREADS`; it is hard-capped at
-`MAX_THREADS` (64) because dispatch and the argmax reduction index
-fixed-size stack arrays by thread id.
-
-Dispatch is serialized by a mutex and uses a ticket counter. Idle workers spin
-for up to 2 ms to make back-to-back gemvs cheap, then park on a condition
-variable; the caller wakes sleepers, runs its own share, and waits for every
-worker's completion counter. This prevents busy-spinning while the app waits
-at its prompt.
-
-Parallelised along the row axis when `rows >= 256 && cols >= 256` — that
-threshold catches every significant weight matrix while leaving small PLE
-gemvs on the single-threaded path where dispatch would dominate.
-
-Attention is the other parallel phase, and both kinds of batch use the same
-unit: a block of 256 keys aligned to absolute positions (`MODEL_ATTN_BLOCK`,
-[§6](#attention-and-gqa)). Decode with a long span (≥ 256 KB of K/V to read
-for the layer) is shared out by (KV head × block) with `llmcpu_parallel_for`;
-each item writes its block's partial — unnormalised output, max and sum —
-and the calling thread merges the partials in block order. A batch with long
-spans (a prefill well into the context, or an embedding model's whole
-sequence, which is quadratic) is shared out in interleaved chunks of its
-tokens (chunk `c` takes tokens `c`, `c + n_chunks`, ...), so that a causal
-batch's longer spans are spread evenly; each token then walks its blocks
-itself. Each slot's scores and partials are sized in `model_kv_init` to the
-thread count, so the per-token path still allocates nothing. Because blocks
-are fixed by position and always merged in the same order, a token's result
-is the same bits whichever path, thread count or batch computes it.
-
-The Gated DeltaNet recurrence ([§6](#gated-deltanet-qwen-35-36-38)) is the
-third. Each value head's state depends only on its own inputs, so the heads
-are shared out with `llmcpu_parallel_for`, each running through the batch's
-tokens in order, once the batch's state work passes 64K floats (256 KB);
-the result is the same whichever thread runs a head.
-
-## 6. Model forward pass
-
-Per batch of tokens, `model_forward`:
-
-1. Embed: row lookup from `token_embd`, scaled by `sqrt(n_embd)` (Gemma) or
-   1.0 (Llama, Qwen).
-2. PLE prep (when present): project the hidden state through
-   `per_layer_model_proj` and RMSNorm each layer slice; when the model has a
-   per-layer token table (Gemma 4 E2B/E4B, not EmbeddingGemma 2), average
-   that with the token's table row.
-3. For each layer, `layer_forward`:
-   - RMSNorm × gamma → Q/K/V projections, plus their biases (Qwen2); a
-     Qwen3.5 layer's Q projection also yields a gate per head
-   - per-head Q/K norms, per-head V RMSNorm (gemma4 only)
-   - RoPE on Q, and on K when freshly computed
-   - append K/V to the layer's cache buffer (rounded to BF16 by default)
-   - per KV head, in blocks of 256 keys: `dot(Q, K[t])` scores for the
-     query heads sharing it, softmax within the block, × V; blocks merged
-     online; times sigmoid(gate) for Qwen3.5
-   - or, in three of every four Qwen3.5 layers, a Gated DeltaNet in place of
-     all of the above (below)
-   - output projection, post-attention norm, residual add
-   - RMSNorm → gate/up projections → `gelu(gate)*up` (Gemma) or
-     `silu(gate)*up` (Llama, Qwen) → down projection; for a mixture-of-experts
-     layer, plus the routed experts (below); post-FFW norm, residual add
-   - PLE gate/proj block, residual add
-   - per-layer output scale
-4. Final `output_norm`.
-
-The session API requests logits for sampled generation or uses a streaming
-argmax path when temperature is zero. Chat formatting is selected from the
-model vocabulary (known Gemma, Gemma 4, Llama 3 and ChatML formats; see
-[tokenizer](#tokenizer-and-chat-formats)); unsupported templates use plain text
-rather than pretending to apply a model-specific format.
-
-### Batching
-
-The layer forward pass takes an `n_tok` and a token-major `[n_tok, n_embd]`
-residual buffer. Decode passes 1; prefill passes up to
-`MODEL_PREFILL_BATCH` (16). There is exactly one code path — no separate
-batched implementation to drift out of sync.
-
-What batching buys: without it, prefill would read every weight once per
-token; with it, one pass over the weights serves 16 tokens. The batched
-gemv keeps the loop order row-outer / batch-inner so each weight row is
-pulled from DRAM once and then hit in L1 for the rest of the batch. The
-quantised formats run a batch three tokens per kernel call
-([§4](#three-tokens-per-row-prefill)); BF16 calls its 4-row kernel `n_tok`
-times per row group.
-
-Most of the surrounding ops are indifferent to the batch, because the batch
-dimension is just more groups:
-
-- `llmcpu_rmsnorm_gamma_multi_f32(y, x, n_tok, n_embd, gamma, eps)` — the
-  per-token norms are already an `n_groups` loop.
-- Per-head Q/K norms become `n_tok * n_head` groups in a single call.
-- Activations and residual adds run over the whole `n_tok * dim` block.
-
-Only three things stay per-token: RoPE (each position has its own angle),
-the KV append, and attention itself (each query attends to its own span;
-the tokens of a batch are shared across the pool, [§5](#5-threading)).
-
-### Attention and GQA
-
-Query heads that share a KV head are processed **together**, not one at a
-time. Gemma 3 1B is 4 query heads to 1 KV head, so the naive per-head loop
-re-streams the entire K and V cache four times. The loop is instead:
-
-```
-for kv_head:
-    for each block of 256 keys in the span:
-        for t:  load K[t] once, dot against all 4 query heads
-        softmax all 4 score rows within the block (max m, sum l)
-        for t:  load V[t] once, FMA into all 4 output accumulators
-        merge (o, m, l) into the running result
-```
-
-`scores` is therefore sized `[n_head][256]` per slot, and attention traffic
-is divided by the GQA ratio.
-
-Blocks (`llmcpu_attn_block`, `llmcpu_attn_merge`, `llmcpu_attn_finish`) are the
-online-softmax form: each block is exp'd against its own max, and merging
-rescales by `exp(m_old − m_new)`. They are aligned to absolute positions —
-block `b` is keys `[256b, 256b + 255]` clipped to the span — and merged in
-increasing order, so the arithmetic depends only on the query's position and
-span. That is what lets decode split one query across threads, and still
-give the bits a batch gives ([§5](#5-threading)); the
-`attn_decode_matches_batch` test checks it.
-
-Batch width is a cache trade: the batch's activations (`n_tok * cols`
-floats) must stay resident while the row loop sweeps. 16 tokens × a few
-thousand columns is tens of KB — comfortably L2.
-
-Notable details:
-
-- **Shared KV** (`attention.shared_kv_layers`): layers at or past
-  `n_layer - count` reuse the cache of an earlier layer and skip K/V
-  projection, K norm and K RoPE entirely. `model_kv_cache.kv_buf` maps each
-  layer to the buffer it reads and writes.
-- **Attention spans** come from one function, `model_attn_span`. A causal
-  model's query at `pos` sees `[0, pos]`, and a sliding layer only the last
-  `sliding_window` of those. A bidirectional (embedding) model's query sees
-  the whole sequence, and a sliding layer `|key - pos| <= window / 2`
-  (llama.cpp's "symmetric" window; Hugging Face's mask works out the same).
-  An MTP drafter's query is clamped to the keys its target has evaluated.
-- **Sliding window**: per-layer flag from the GGUF pattern array, or a
-  period rule (`sliding_window_pattern` scalar, default 6) for Gemma 3 and the
-  embedding models.
-- **`head_dim` is derived from the `attn_q_norm` tensor shape**, not the
-  `key_length` hparam — Gemma 3n GGUFs disagree with themselves there.
-- All forward scratch buffers live in the session's `model_kv_cache`, sized
-  once to the maxima across layers. Sampling scratch belongs to the session
-  and is reused across generated tokens.
-
-### Sliding-window ring buffer
-
-A sliding layer only ever reads its last `sliding_window` keys, so its
-buffer need not grow with the context. `model_kv_init` gives it
-`round_up(window + n_batch, 256)` rows — enough for a whole batch's writes
-plus the window behind its first token — and key `p` lives at row
-`p % rows`; attention reads row `k % rows` and nothing else changes. A
-layer becomes a ring only if that is smaller than the context and every
-layer reading the buffer (shared-KV layers included) slides the same way.
-Gemma 3 1B at an 8K context holds 48.5 MB of K/V this way (BF16, five of
-every six layers in rings of 768 rows), where F32 buffers of the whole
-context would take 416 MB; and the ring is bit-identical to a full buffer
-(`sliding_ring_matches_full`).
-
-The price is that a ring has forgotten keys more than `rows − window`
-behind the highest position written. `model_kv_cache.kv_written` tracks that
-high-water mark, and `model_kv_rewind` refuses to move `cur_pos` back further
-than `max_rewind` (the smallest `rows − window` over the rings); the session
-then starts again from 0 instead. Every rewind the session makes — a
-cancelled prefill, the next message sharing a prefix, MTP's rejected guesses
-(at most `n_draft`) — goes through it.
-
-### Mixture of experts
-
-Gemma 4 26B A4B keeps a dense MLP in every layer — the shared expert — and
-adds 128 small gated MLPs of which a router picks 8 per token. Following
-llama.cpp's `gemma4.cpp`:
-
-- The dense MLP's output gets its own norm (`post_ffw_norm_1`).
-- The router reads `rms_norm(x) / sqrt(n_embd) * ffn_gate_inp.scale` (no
-  gamma) against F32 router rows, softmaxes over all experts, and keeps the
-  top 8 (`llmcpu_moe_top_k`: ties to the lower index), renormalised to sum to 1.
-- Each chosen expert runs on `rms_norm(x, pre_ffw_norm_2)`: its `[gate | up]`
-  rows, `gelu(gate) * up`, its down rows, times the expert's
-  `ffn_down_exps.scale` and its routing weight. The weighted sum gets
-  `post_ffw_norm_2`, is added to the dense output, and the existing
-  `post_ffw_norm` and residual follow.
-
-The stacked `[cols, rows, n_expert]` tensors are decoded at load into one
-split-layout matrix per expert, back to back, so `expert_matrix(T, e)` is a
-plain 2-D view and every gemv kernel works unchanged. Within a batch, each
-chosen expert runs once over every token that picked it, so its weights are
-streamed once per batch, not once per token. `--perf` shows the router and the
-experts as `moe_route` and `moe_experts`.
-
-### Gated DeltaNet (Qwen 3.5, 3.6, 3.8)
-
-Qwen3.5 and its successors (GGUF architecture `qwen35`, which includes
-Qwen3.8-27B) are hybrids: three of every four layers replace attention with a
-Gated DeltaNet, a linear-attention layer whose memory is a fixed-size state
-rather than a K/V cache. Following llama.cpp's `qwen35.cpp`, per token:
-
-- One projection gives q and k (16 heads of 128) and v (16 to 48 heads of
-  128), through a depthwise causal convolution over the last four positions
-  and SiLU. q and k are scaled to unit length per head, and q by 1/√d_k too.
-- Each value head gets a decay, `exp(softplus(x·w_α + dt) · A)` (the file
-  stores A as −exp(A_log)), and a write strength, `sigmoid(x·w_β)`. These
-  few rows stay F32, like a router.
-- The delta rule updates the head's `[d_v × d_k]` state S:
-  `S = decay·S;  S += β (v − S k) kᵀ;  o = S q` (`llmcpu_delta_rule_f32`, which
-  reads, updates and rereads each row while it is in L1).
-- `o` is RMS-normed per head, scaled by gamma and by silu(z), where z has a
-  projection of its own, and projected back.
-
-The converter orders value heads so that head h reads key head h mod n_k
-(ggml's broadcast), not h / (n_v / n_k) as in the Hugging Face weights.
-
-The attention layers are gated too: their query projection gives each head
-its query and then a gate, and the attention output is multiplied by
-sigmoid(gate) before the output projection. Their RoPE is interleaved
-multimodal RoPE over the first 64 of each head's 256 lanes; for text every
-position component is the token's position, which makes it NeoX RoPE on those
-lanes. The pre-MLP norm is stored as `post_attention_norm`, and a file may end
-with a multi-token-prediction block (`nextn_predict_layers`), which llmcpu skips.
-
-**The recurrent state is the one thing in llmcpu that cannot be cut back.** K/V
-past `cur_pos` are simply overwritten later; the state sums up the whole
-history. So `model_forward` at position 0 clears it, and the session saves a
-copy (with its hidden state) at the start of every call that evaluates more
-than one prefill batch: about 20 MB for the 0.8B and 160 MB for the 27B, a
-few milliseconds to copy. One batch needs no copy, since a cancel is only
-seen between batches and `model_forward` fails, if at all, before it changes
-anything; so decoding a token at a time copies nothing. A call that is
-cancelled between batches puts the copy back (`model_state_restore`) instead
-of cutting `cur_pos` back. When the prediction for the last token is lost
-some other way, the session goes back to the last copy, or failing that to
-the start, and evaluates forward again. It never re-evaluates a token over a
-state that has already taken it in. MTP drafting, which cuts rejected guesses
-back, stays Gemma 4's.
-
-Batching changes nothing: `delta_net_forward` runs a batch's tokens through
-the recurrence in order, and the convolution reads `[saved history | batch]`,
-so a 16-token prefill gives each token the state that one token at a time
-does (the `qwen35_batch_matches_steps` test).
-
-Checked against llama.cpp with the same BF16 weights (llmcpu `--bf16`, and
-llama.cpp on an F32 copy so that it does not round activations): Qwen3.5-0.8B's
-logits match within 1.4e-5 over a 64-token prompt and 48 generated tokens, and
-Qwen3-0.6B's and Qwen2.5-0.5B's match as closely. Qwen3.8-27B, from its
-Q4_K_M file, agrees with llama.cpp on every greedy token with the default
-Q8_0 weights.
-
-### Embedding models
-
-EmbeddingGemma (`gemma-embedding`, a Gemma 3 body) and EmbeddingGemma 2
-(`gemma-embedding2`, a Gemma 4 body with per-layer inputs but no per-layer
-token table) run through the same `layer_forward`, with three differences:
-
-- **Bidirectional attention** (see the spans above). `model_embed` therefore
-  runs the whole sequence as one batch from position 0, with a context sized
-  to it; and because each layer rewrites the whole sequence before it
-  attends, every layer shares one K/V buffer, so a long text costs O(tokens)
-  K/V memory rather than O(layers × tokens).
-- **No lm_head.** The final hidden states are mean-pooled (the GGUF's
-  `pooling_type`; first- and last-token pooling are also supported), run
-  through the model's projections — EmbeddingGemma's `dense_2` (768 → 3072)
-  and `dense_3` (3072 → 768), EmbeddingGemma 2's `output.weight` (512 → 768)
-  — and scaled to unit length. A shorter `n_out` keeps a Matryoshka prefix,
-  normalised on its own.
-- **Tokens**: `[BOS] text [EOS]` (`add_eos_token`), cut to the context
-  (2048 / 8192 tokens). The task prefix ("task: search result | query: ")
-  is the caller's; `llmcpu.h` lists EmbeddingGemma's.
-
-Validated against Google's published similarities (the STS matrix within
-0.0007, the "Red Planet" search scores within 0.0004) and against
-llama.cpp on the same GGUFs (cosine ≥ 0.9994, including texts past the
-sliding windows).
-
-### Speculative decoding (MTP)
-
-Gemma 4 ships multi-token-prediction drafters ("assistant" models,
-`gemma4-assistant`): four small layers that predict the next few tokens from
-the target's own state, so the target can check several tokens in one weight
-pass. Per round, with token `t` sampled but not yet evaluated at position
-`p`:
-
-1. **Draft.** The drafter's input is `[target.token_embd(t) * sqrt(n_embd) |
-   h]`, where `h` is the target's final (post-norm) hidden state at `p - 1`,
-   projected down by `nextn.pre_projection`. Its layers are Gemma 4 layers
-   with no K/V of their own: their queries attend to the target's cache —
-   sliding layers to the target's last sliding layer, global layers to its
-   last global layer — through `model_kv_cache.kv_ext`, so `layer_forward`
-   is reused unchanged (they take its shared-KV path). Every step of a round
-   uses position `p`. The drafter's guess is the argmax of its own lm_head;
-   `nextn.post_projection` of its final state becomes the next step's `h`.
-   A round stops at `n_draft` guesses (4; 2 for a mixture of experts, where
-   each extra token checked reads experts of its own), at an end-of-turn
-   token, or when the drafter's probability for its guess is under 0.7.
-2. **Verify.** One `model_forward` over `[t, d1, ..., dk]` gives the
-   target's hidden state after each; one batched lm_head pass gives their
-   logits.
-3. **Accept.** Walking the rows in order, the target samples its own token
-   with the session's sampler. While it equals the next guess, the guess is
-   kept (its K/V are already in the cache); the first token that differs —
-   or the one after the last guess — becomes the next round's `t`. The
-   cache position is cut back past the rejected guesses.
-
-Because every emitted token is the target's own sample from logits computed
-by the same per-row kernels as plain decoding, the output is exactly what
-plain decoding gives — bit for bit with greedy decoding, and with sampling
-too, since the sampler consumes one draw per emitted token either way
-(checked with a fixed seed). That holds for Q8_0 and Q4 weights, whose
-single-vector and batched gemvs give the same bits per row
-([§4](#three-tokens-per-row-prefill)), and for the BF16 K/V cache, whose
-blocked attention does too; with `--bf16`, a
-small matrix or a single thread takes a whole-matrix kernel that may round
-differently, so a near-tie can go the other way. The drafter only changes
-the speed. On this machine, with the Q8_0 drafters: Gemma 4 E2B goes from
-11 to 15 tok/s on prose and from 11 to 23 on code (62% and 58% of guesses
-kept), and 26B A4B (`--q4`, two guesses) from ~7.5 to ~9 on prose and ~11.5
-on code ([docs/models.md](models.md#with-an-mtp-drafter)). The draft step is
-one `mtp_draft` phase in `--perf`.
-
-### Tokenizer and chat formats
-
-Three encoders, chosen by `tokenizer.ggml.model`: SentencePiece by score
-(Gemma 3, Llama 2), byte-level BPE (Llama 3, Qwen) and ▁-for-space BPE by
-merge rank (Gemma 4). Before any of them, the text is split at **user-defined
-tokens** — FunctionGemma's `<start_function_call>` and `<escape>`, Gemma 4's
-`<|tool_call>` and `<|channel>`, Qwen's `<think>` and `<tool_call>`, and
-Gemma's runs of newlines, spaces and tabs — which are always one token,
-leftmost and then longest first, as in llama.cpp and Hugging Face. Control
-tokens (`<start_of_turn>`) typed in the text stay text. Checked
-token-for-token against llama.cpp on all four vocabulary kinds.
-
-Byte-level BPE then cuts the text with a regex, reproduced without a regex
-engine, whose pieces the merges never cross. `tokenizer.ggml.pre` picks the
-regex: llama-bpe's takes digits in runs of up to three; Qwen's (`qwen2`) one
-at a time; and Qwen3.5's (`qwen35`) also keeps combining marks, such as
-Devanagari's vowel signs, inside words, where the others split them off like
-punctuation. Beyond ASCII, a sorted table of ranges says which codepoints
-are digits, marks, or punctuation and symbols (Latin-1, Hebrew, Arabic, the
-Indic scripts, Thai, the symbol blocks, CJK and full-width forms, emoji);
-everything else is a letter. With it, Llama 3's and both Qwen pre-tokenizers
-match llama.cpp token for token on a multilingual test text (Chinese,
-Japanese, Korean, Hindi, Bengali, Tamil, Thai, vowelled Arabic, pointed
-Hebrew, emoji sequences, mathematical letters).
-
-Turn formats come from the vocabulary:
-
-- **gemma**: `<start_of_turn>user\n...<end_of_turn>\n<start_of_turn>model\n`;
-  no system role, so the system prompt opens the first user turn —
-  except for **FunctionGemma** (recognised by its function tokens), whose
-  system prompt holding the function declarations is a `developer` turn of
-  its own. `<start_function_response>` also ends FunctionGemma's turn: the
-  caller runs the function and continues the turn with
-  `response:NAME{...}<end_function_response>`.
-- **gemma4**: `<|turn>` / `<turn|>`, with a system role. With thinking off,
-  an empty thought channel opens each reply when the file's template has one
-  (26B, 31B); with it on, `<|think|>` heads the system turn, which is written
-  for it alone when there is no system prompt.
-- **llama3**: header ids and `<|eot_id|>`.
-- **chatml** (Qwen): `<|im_start|>role\n...<|im_end|>\n`, with a system role.
-  The template decides the rest: Qwen2.5's supplies a system prompt when
-  none is given; where thinking can be switched off (Qwen3, 3.5, 3.8), each
-  reply opens with the empty block `<think>\n\n</think>\n\n`, as Gemma 4's
-  opens with an empty thought channel; a template that always thinks
-  (Qwen3 Thinking-2507) has the reply open with `<think>\n`. With thinking
-  on, the reply opens as the template then opens it — `<think>\n` for
-  Qwen3.5 and 3.8, nothing for Qwen3, whose model writes the `<think>`
-  itself — and Qwen3.8's system turn starts with the instruction its
-  template gives for the default reasoning effort ("xhigh"). Each run of text
-  between markers is encoded whole, so the prompt is token-for-token what
-  llama.cpp makes of the rendered template.
-
-**TranslateGemma** is a Gemma 3 model whose template takes a source and
-target language; llmcpu reads the template's 581-entry code → name table at
-load, and `llmcpu_session_translate` writes the prompt the template would. Other
-chat models get the same request as a user message (with a small built-in
-table of language names).
-
-### Thinking
-
-`llmcpu_session_params.thinking` (the app's `--think`) lets a model that can
-reason do so before it answers: Gemma 4, and Qwen models whose template has
-an `enable_thinking` switch (Qwen3, 3.5, 3.6, 3.8). Each chat turn is then
-written as the template writes it with `enable_thinking` set (above), and
-otherwise as with it cleared. It is off by default: reasoning improves hard
-problems — code, maths — and multiplies the tokens a reply takes, which a
-CPU pays for at decode speed.
-
-The reasoning is told apart from the answer by the model's thought markers,
-`<think>` / `</think>` or Gemma 4's `<|channel>` / `<channel|>` (whose first
-line names the channel). They are user-defined tokens, so they are matched
-by id; otherwise they would stream as text. `thought_split` (session.h)
-routes each generated token to `on_thinking` or `on_text`. The markers,
-Gemma's name line and the newlines that open the reasoning and the answer
-show nowhere. Every reply goes through it, so a model that thinks whatever
-it is told (Qwen3 Thinking-2507) has its reasoning split off too. A call that
-carries a reply on (after `max_tokens`) picks the state up by scanning the
-current turn back to its last marker.
-
-The reasoning stays in the context. The templates drop earlier turns'
-reasoning from the history they render (Qwen3.8's keeps it by default, its
-`preserve_thinking`). In llmcpu, though, the context *is* the K/V cache, so
-dropping a finished reply's reasoning would mean evaluating the answer after
-it again. A sliding-window ring or a Gated DeltaNet state cannot be cut back
-that far, so in practice it would mean evaluating the whole conversation
-again, at prefill speed, before every turn. Keeping it costs context
-instead, so a thinking session wants a larger `n_ctx`.
-
-## 7. Profiler
-
-`--perf` enables a fixed-slot wall-clock accumulator (`llmcpu_perf_scope`, RAII)
-and prints a breakdown after generation: ms, % of measured time, call count,
-µs/call, and effective GB/s for the phases that stream weights.
-
-Off by default so the hot path pays nothing. When on, the overhead is two
-`steady_clock` reads per scope — roughly 0.05% of decode.
-
-Besides the phases below, a mixture-of-experts model reports `moe_route` (the
-router and top-k) and `moe_experts` (the chosen experts' MLPs, with the bytes
-of the experts a batch actually used), and an MTP drafter's steps appear
-whole as `mtp_draft` — its own layers' scopes are paused during a step so
-they are not counted twice. A Qwen3.5 model's Gated DeltaNet layers report
-`dn_proj` (their input projections), `dn_core` (the convolution, the
-recurrence and the gated norm, with the state's traffic as its bytes; the
-state mostly stays in cache, so its GB/s runs past the DRAM roof) and
-`dn_out` (the output projection). On Qwen3.5-0.8B decode, `dn_core` is about
-3% of the time; the weight-streaming phases sit at 23–26 GB/s, and the
-248,320-token lm_head alone is about a third.
-
-Representative decode profile (Gemma 3 1B, Q8_0, 8 threads; one prompt
-token, then 20 decode steps):
-
-```
-phase                ms       %      calls    us/call       GB/s
------------- ---------- ------- ---------- ---------- ----------
-embed               0.0    0.0%         21        0.9
-norm                2.8    0.3%       2751        1.0
-attn_qkv           38.9    4.8%        546       71.2       26.4
-attn_rope           1.3    0.2%        546        2.4
-attn_core           1.5    0.2%        546        2.7        4.2
-attn_out           24.4    3.0%        546       44.8       28.0
-ffn_gate_up       322.1   40.0%        546      590.0       28.7
-ffn_act             1.8    0.2%        546        3.4
-ffn_down          160.7   20.0%        546      294.3       28.8
-lm_head           250.8   31.2%         21    11944.6       26.9
-TOTAL             804.4  100.0%
-weight traffic: 20.78 GB @ 27.7 GB/s effective
-38.30 ms/token over 21 tokens
-```
-
-Read: **decode is entirely DRAM-bandwidth bound.** Every weight-streaming
-phase lands within a few percent of the same ~28 GB/s, which is the roof
-this machine's memory system delivers ([§8](#the-roofline)). Arithmetic is
-free by comparison — attention, RoPE, norms and the activation together are
-under 1%.
-
-The consequence for optimization: nothing that reduces *instructions* will
-help. Only reducing *bytes read per token* will. That is why Q8_0 is the
-default and `--q4` the faster choice, and why the remaining headroom
-([§9](#9-where-the-remaining-headroom-is)) is mostly about bytes.
-
-## 8. Measured performance
-
-Gemma 3 1B, Release, 8 threads: a 34-token prompt, then 32 decode steps.
-Best of 7 runs, the three formats interleaved run by run (see "measuring"
-below):
-
-| weights | prefill (ms/tok) | decode (ms/tok) | resident |
-| --- | --- | --- | --- |
-| BF16 (`--bf16`) | 8.3 | 67.2 | mmap only |
-| Q8_0 (default) | 4.8 | 36.4 | 1013 MB |
-| Q4 (`--q4`) | 4.5 | 23.4 | 596 MB |
-
-[docs/models.md](models.md) carries the per-model figures — every model
-run end-to-end, both formats, with resident memory and the ones that do not
-load.
-
-Two things worth reading off these numbers:
-
-- **Prefill is compute-bound.** Q8_0 and Q4 prefill at almost the same
-  rate, although Q4 reads 40% fewer bytes: the work is in widening the
-  weights, which the three-token kernels share between tokens
-  ([§4](#three-tokens-per-row-prefill)). BF16 prefill, which has no such
-  kernel, is slower.
-- **Decode tracks bytes per weight.** 2.0, 1.0625 and 0.625 bytes give
-  67.2, 36.4 and 23.4 ms/tok. Decode has a batch of one and nothing to
-  amortise, so it is a bandwidth problem.
-
-### The roofline
-
-"Decode is bandwidth-bound" is only meaningful against a known ceiling, so
-measure the ceiling rather than inferring it. A standalone probe that walks
-a 1 GB buffer with 256-bit loads and four accumulators — the same shape as
-a weight stream, no dequantisation — gives this machine (Ryzen 9 5900XT,
-2×32 GB DDR4-2400 dual channel, 38.4 GB/s theoretical):
-
-| threads | 1 | 2 | 4 | 8 | 16 | 32 |
-| --- | --- | --- | --- | --- | --- | --- |
-| GB/s | 25.3 | 27.8 | 27.9 | 26.1 | 29.2 | 28.3 |
-
-Two facts fall out, and both matter more than the peak itself:
-
-- The practical roof is **~28 GB/s**, about 73% of theoretical.
-- **One thread already reaches 25.3 GB/s.** Threads exist here to cover
-  dequantisation work, *not* to accumulate bandwidth. If a kernel needs
-  many threads to approach the roof, that is a property of the kernel.
-
-The second point is the useful diagnostic: a kernel thread that streams far
-below 25 GB/s is limited by its own instruction chain, as a one-accumulator
-Q4 kernel is at 4.0 GB/s
-([§4](#four-accumulators-and-why-the-register-budget-is-tight)).
-
-### Measuring
-
-Session-to-session variance on this machine is around ±20% — larger than
-most of the effects worth chasing. Two rules keep conclusions honest:
-
-- **Interleave A and B run-by-run** and take best-of-N per binary, rather
-  than measuring all of A then all of B. Thermal and boost state drift over
-  minutes and will otherwise be attributed to the change.
-- **Keep an untouched control in the comparison.** `--bf16` shares no
-  kernel with the Q8_0/Q4 paths, so when a Q8_0 change reads +3.4% and the
-  BF16 control reads +0.4%, the noise floor is visible in the same table.
-  A control that moves as much as the treatment means the run is worthless.
-
-### Long context
-
-A 2.7–2.8k-token prompt with `-c 8192`, then 64 decoded tokens; best of 8
-runs:
-
-| model, weights | prefill (ms/tok) | decode (tok/s) | K/V cache at 8K |
-| --- | --- | --- | --- |
-| Gemma 3 1B, Q8_0 | 4.4 | 25.1 | 48.5 MB |
-| Gemma 3 1B, BF16 | 4.8 | 14.2 | 48.5 MB |
-| Qwen3 0.6B, Q8_0 | 5.2 | 25.5 | 896 MB |
-| Qwen3 0.6B, BF16 | 5.7 | 16.5 | 896 MB |
-
-Gemma 3 1B reads a long prompt faster per token than a short one — every
-batch is full, and its sliding layers attend to at most their window — and
-decodes nearly as fast as after a short prompt: attention over a long span is
-shared across the pool in 256-key blocks ([§5](#5-threading)) and reads BF16
-keys and values, and the sliding layers keep only a ring of their window
-([§6](#sliding-window-ring-buffer)). Every layer of Qwen3 0.6B attends to
-everything before it and keeps it all, so its prefill pays for the longer
-spans, and it decodes at a little over half its short-prompt speed with
-eighteen times the cache.
-
-Runs this long vary more than short ones on this machine: the slowest of the
-eight took up to 1.6× as long as the fastest.
-
-A note on reading `--perf` during prefill: the GB/s column counts weight
-bytes actually streamed, which is once per batch, not once per token. A low
-figure there (say 15 GB/s on `ffn_gate_up`, against 27 in decode) is the
-*good* outcome: the phase is not limited by memory.
-
-## 9. Where the remaining headroom is
-
-In decode, the weight-streaming phases reach 26–29 GB/s with Q8_0 weights
-and 25–27 GB/s with Q4 ([§7](#7-profiler)) against a ~28 GB/s roof, so
-decode is close to the memory system and the list is mostly about bytes:
-
-1. **A native Q4_K gemv over the on-disk blocks.** Q4_S is 0.625
-   bytes/weight; ggml's Q4_K is 0.5625 because its 8 sub-block scales share
-   one FP16 multiplier and are stored as 6-bit integers. Reading those
-   blocks in place would cut another 10% of decode traffic *and* remove the
-   load-time decode pass entirely (instant load, no extra RAM). The cost is
-   unpacking 6-bit scales in emitted code, which is materially harder than
-   the current nibble path — likely scalar GPR code inside the kernel.
-   Note that `_M`/`_S` files are mixtures, so this also implies a Q6_K
-   kernel before any real model loads zero-copy.
-2. **Fold the Q4 bias term into the emitted kernel.** `llmcpu_gemv_q4_s_f32x`
-   calls `llmcpu_dot_bf16_f32_simd` once per row for the
-   `Σ bias_b · xsum_b` correction — a separate call, a third input stream
-   and a horizontal reduction per row. Folding it in needs a spare
-   register, which the 4-accumulator layout does not have; dropping the
-   asymmetric bias entirely (symmetric Q4, values in [-8,7]) would remove
-   both the pass and 2 bytes per block, at some accuracy cost.
-3. **Speculative decode beyond Gemma 4.** MTP drafting
-   ([§6](#speculative-decoding-mtp)) uses the batched machinery to check
-   several tokens per weight pass, and is the one item here worth more than
-   bandwidth tweaks. It needs a drafter made for the target; a generic path
-   with an ordinary small draft model (Gemma 3 270M for Gemma 3) would bring
-   it to the other families, at the cost of the draft model's own KV cache.
-   Qwen3.5 and 3.8 files carry an MTP block of their own (which llmcpu skips);
-   using it means rewinding the Gated DeltaNet state past rejected guesses,
-   so a copy of the state per drafted token.
-   Rejection sampling (Leviathan et al.) instead of sample-and-match would
-   keep more guesses when sampling, and an expert-aware draft length would
-   help the mixture of experts.
-4. **Sampling cost.** Sampling is enabled by default (temperature 0.7,
-   top-k 40, top-p 0.95, min-p 0.05). Candidate selection scans the
-   vocabulary each token; optimize it only if profiling shows it matters
-   relative to the weight-streaming phases.
-
-## 10. Testing
-
-`tests.cpp` is one translation unit, no framework: plain `bool` functions in
-a static list, run by `llmcpu --test`, exit code = failure count. CTest runs
-it as `llmcpu-selftest`, with the temporary directory inside the build tree.
-
-Rules:
-
-- Tests must not require model files — generate synthetic inputs.
-- JIT numerical tests compare against a scalar reference within a relative
-  tolerance (start at `1e-4`). FMA rounding differs from naive scalar
-  summation order; that is expected, not a bug.
-- Silent on success beyond `[PASS]` lines and the final summary.
-
-Coverage: CPU detection, public C API defaults and invalid-handle guards,
-`llmcpu_last_error()` truncation that never splits a UTF-8 character, the
-streamed-text UTF-8 splitter (characters split across tokens, U+FFFD for
-invalid bytes), atomic replacement of an existing model download, JIT
-round-trips (immediate return, arithmetic, dot, gemv, cache reuse), the
-register-general encoders against hand-assembled bytes, the three-token
-Q8_0/Q4 gemvs against single-vector gemvs (bit for bit), blocked attention
-(F32 and BF16 K/V, across block boundaries) against a scalar softmax, gelu,
-softmax (including `-inf` masking through both the
-scalar and AVX2 paths), layernorm, rmsnorm, bf16 round-trip and row convert,
-BF16 gemv and streaming argmax, Q8_0 quantize round-trip and gemv, Q8_0,
-legacy (Q4_0/Q4_1/Q5_0/Q5_1) and K-quant dequantizers, fp16 subnormal decode,
-swiglu, rope, softcap, both embedding-row lookups, the mixture-of-experts
-top-k, attention spans (causal, sliding, bidirectional, symmetric window,
-drafter clamp), embedding pooling and Matryoshka normalisation, the
-tokenizer's user-defined-token split and FunctionGemma detection and the
-TranslateGemma language table (on tokenizer-only GGUFs written to the temp
-directory), Qwen's pre-tokenizer splits (digits, CJK and full-width
-punctuation, combining marks) and ChatML template reading (thinking
-switches, openers and Qwen3.8's reasoning instruction), chat turns with
-thinking on and off rendered exactly as the Qwen and Gemma 4 templates
-render them, the split of a reply into reasoning and answer (markers, a
-Gemma 4 channel's name line, carrying on mid-reply, turn boundaries), the Gated
-DeltaNet kernels (sigmoid gate, L2 normalisation, causal convolution, delta
-rule), a synthetic Qwen3.5 model (three Gated DeltaNet layers, a gated
-attention layer and an MTP block to skip, written to the temp directory) on
-which a batch gives each token the state that step-by-step decoding does, a
-saved state comes back exactly, and a session rebuilds a lost prediction from
-its saved state and is unchanged by a cancelled call, a synthetic dense
-Qwen3 with a sliding and a global layer on which a sliding layer's ring
-buffer matches a full buffer bit for bit through wraps and rewinds (and
-refuses a rewind past what it holds) and parallel decode attention matches
-a batch bit for bit, the refusal of Qwen
-files holding unknown tensors and of the Qwen architectures llmcpu does not
-implement, and `gguf_load` through a UTF-8 path outside the
-Windows ANSI code page (a tiny GGUF written to the temp directory) and its
-refusal of an array length the rest of the file cannot hold, of metadata
-whose in-memory size would far exceed the file's, of arrays nested
-deeper than eight levels, and of tensor shapes whose dimensions exceed
-`INT_MAX` or whose byte count could overflow.
-
-What the model files themselves need is checked by hand against references:
-EmbeddingGemma against Google's published similarities and llama.cpp, the
-tokenizer token-for-token against llama.cpp's `llama-tokenize`, Qwen's
-forward passes and chat prompts against llama.cpp's logits and rendered
-templates ([Gated DeltaNet](#gated-deltanet-qwen-35-36-38)), and MTP by
-comparing its output with plain decoding (identical, greedy and seeded).
+| BF16 gemv | rows a multiple of 4; rows and cols at least 256 (`LLMCPU_PAR_MIN_DIM`) | groups of 4 rows |
+| BF16 greedy argmax | the same, and cols a multiple of 8 | groups of 4 rows |
+| Q8_0 and Q4 gemvs | rows and cols at least 256 | rows |
+| batched BF16 gemv | at least 64 groups of 4 rows (`LLMCPU_PAR_MIN_BATCH_ROWS`); cols at least 256 | groups of 4 rows |
+| batched Q8_0 and Q4 gemvs | rows at least 64; cols at least 256 | rows |
+| Gated DeltaNet | several value heads, and 64K floats of state work (`llmcpu_par_min_delta_floats`) | value heads |
+| decoding attention | the span reads 256 KB of K and V (`llmcpu_attn_par_bytes`) | (KV head, key block) pairs |
+| batched attention | several tokens, whose spans read 256 KB in all | tokens, one scratch slot a task |
+| decoding weights at load | always | chunks of `LLMCPU_DECODE_CHUNK` elements, which no block straddles |
+
+Decoding attention merges the pairs' partials on the calling thread in block order (`decode_merge`), the order a
+serial pass takes, so the path does not change the result. An argmax whose shape the 4-row kernel cannot take writes
+the logits and scans them; the F32 gemv runs on one thread.
+
+**A model is immutable once made**, so any number of sessions on any threads may share it, and its dispatch may be
+called from several threads at once: the kernels' cache is sealed and only read, and sessions never touch it, so
+nothing locks. **A session is used by one thread at a time**, but for `llmcpu_session_cancel`, safe from any thread or
+a signal handler: it sets a cell the session reads through the fenced atomic.h, whose 32-bit cells are llmcpu's only
+atomics, and the running call stops at the next token boundary. Every call starts uncancelled, so a cancel while
+nothing runs is ignored. **An mlp model** is used by one thread at a time; separate models are independent.
+
+**The app's pool** (host.h) is a `sys_pool` behind the dispatch. `app_host_start` counts the caller among its threads:
+`-t`'s count, else `LLMCPU_THREADS` when it is a positive whole number, else min(8, the logical CPUs), at most
+`APP_MAX_THREADS` (64); a pool that cannot start leaves the caller alone. The host must not move while it runs, and
+`app_host_stop` comes after every model is destroyed.
+
+**Ctrl-C** (platform.h): main installs `app_on_interrupt` with `sys_interrupt_handler`. Loading, generating and
+downloading each open a scope (`app_interrupt_begin`, `app_interrupt_end`). A press marks the scope interrupted,
+cancels its session and asks its `sys_cancel` to stop, which a download watches; a second press in the scope, or a
+press outside any, ends the process. The handler runs in a signal handler or on a console thread, so `app_interrupt`'s
+fields are atomic, and `app_interrupt_end` waits out a press in flight, so the scope's session may be destroyed once it
+returns.
+
+**Downloads** (download.c) run on libdesktop's asynchronous web session (`web_async_session_create`, `web_async_get`),
+whose callbacks run on its own threads: they write the file under a `sys_mutex` and set a `sys_event`. The calling
+thread waits on the event 100 ms at a time (`APP_DOWNLOAD_WAIT_MS`), reporting progress and watching Ctrl-C, and calls
+`web_async_stop` on a cancel; each network operation may take 60 s (`APP_DOWNLOAD_TIMEOUT_MS`). models.c fetches a
+file into its path plus `.part`, resuming where an earlier fetch stopped, and checks its size, its SHA-256
+(`web_file_verify_sha256`) and its GGUF magic before it renames it into place.
+
+## The CPU gate
+
+`llmcpu_cpu_supported` asks the CPU for AVX2, FMA and F16C - the instructions the AVX2 sources are compiled for -
+which count only where the operating system saves the YMM registers (XCR0's bits 1 and 2). `llmcpu_model_size`,
+`llmcpu_model_init` and `llmcpu_model_create` live in baseline.c: on a CPU that fails they return `DD_UNSUPPORTED`,
+and otherwise call their AVX2 halves in model.c (`llmcpu_model_size_avx`, `llmcpu_model_init_avx`,
+`llmcpu_model_create_avx`). Every public function a caller can reach before it has a model is built without AVX flags,
+so a program linking llmcpu runs on any x86-64 and can say why it cannot load a model. The app's main.c, built without
+them too, checks first, names the processors it needs and returns 2.
+
+## Weights
+
+**The formats** a model's matrices are decoded into once, while it loads, whatever the file stores:
+
+| `llmcpu_weight_format` | Bytes a weight | Layout |
+| --- | --- | --- |
+| `LLMCPU_WEIGHTS_Q8_0`, the default | about 1.06 | Q8_0, split: `int8 qs[rows*cols]`, then a BF16 scale per 32 |
+| `LLMCPU_WEIGHTS_Q4` | about 0.63 | Q4_S, split: nibbles, then a BF16 scale and a BF16 bias per 32 |
+| `LLMCPU_WEIGHTS_BF16` | 2 | BF16, used in place in the file where it is BF16 already |
+
+- **Roles**: a tensor loads as a matrix (the gemvs and the embedding rows, in the chosen format), a vector (norms,
+  biases, RoPE factors and the MoE router, always F32) or experts (`[cols, rows, n_expert]`: one matrix per expert,
+  back to back). A matrix whose rows are not a multiple of 32 wide stays BF16, and a Q4 matrix whose rows are wider
+  than 32768 loads as Q8_0.
+- **Q8_0**: each block of 32 has one scale, rounded to BF16 before the block is quantized, so the encoder targets the
+  number the kernel multiplies by; values are clamped to ±127.
+- **Q4_S** is asymmetric: w = scale·q + bias, q in [0, 15], with scale (max − min)/15 and bias min, both rounded to
+  BF16. Byte i of a block holds element i in its low nibble and element i + 16 in its high nibble. The gemv takes the
+  block sums of x, computed once for every row in a buffer of `LLMCPU_MAX_XSUM_BLOCKS` (1024), so a Q4 row is at most
+  32768 wide: the loader stores a wider matrix as Q8_0, and the gemv checks it.
+- **Decoding**: `llmcpu_dequantize_to_f32` reads F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q4_K, Q5_K and Q6_K, and
+  `encode_chunk` writes the chosen format, in chunks the dispatch shares out ([Threads](#threads)); a type it cannot
+  read is `DD_UNSUPPORTED`.
+
+## The JIT
+
+**Every gemv kernel is emitted for its shape** while the model loads, into one region of executable memory from the
+host, and the region is sealed before any kernel runs. There are eight families (`LLMCPU_JIT_FAMILY_COUNT`):
+
+| Family | Keyed by | For |
+| --- | --- | --- |
+| `LLMCPU_JIT_DOT_F32` | nothing: the length is an argument | dot products |
+| `LLMCPU_JIT_GEMV_F32` | rows and cols | F32 matrices |
+| `LLMCPU_JIT_GEMV_BF16W`, `LLMCPU_JIT_GEMV_BF16W_4ROW` | rows and cols | BF16 matrices: any rows, or 4 rows at a time |
+| `LLMCPU_JIT_GEMV_Q8_0_1ROW`, `LLMCPU_JIT_GEMV_Q8_0_3TOK` | cols | Q8_0 rows: one token, or three at once |
+| `LLMCPU_JIT_GEMV_Q4_S_1ROW`, `LLMCPU_JIT_GEMV_Q4_S_3TOK` | cols | Q4 rows: one token, or three at once |
+
+- **What a matrix needs** (`bf16_needs`, `quant_needs`): a BF16 matrix whose rows are a multiple of 4 uses the 4-row
+  kernel, else the plain one, and the 4-row kernel also serves the parallel and batched paths; one whose cols are not a
+  multiple of 8 gets no kernel and runs in plain C. A quantized matrix gets a 1-row and a 3-token kernel; cols that are
+  not a multiple of 32 are `DD_MALFORMED`. F32 and empty matrices leave their `LLMCPU_KERNEL_SLOTS` (3) null.
+- **The flow** (`prepare_kernels`): `llmcpu_jit_plan_add` counts each matrix's distinct keys in an open-addressing
+  table; `llmcpu_jit_cache_init` takes the table from the block and one region of `LLMCPU_JIT_KERNEL_MAX` (1024) bytes
+  a key from the host, which always holds the kernels, the largest being 589 bytes; `llmcpu_jit_prepare_matrix` emits
+  each kernel a matrix needs that the cache lacks, packed after the one before, and fills the matrix's slots;
+  `llmcpu_jit_seal` seals the region once. Emitting runs on the calling thread, after the weights are decoded.
+- **The host's memory** is read-write until `exec_seal` makes it read-execute and never writable again, then
+  `exec_flush` makes it visible to instruction fetch; `exec_free` takes it back, sealed or not. No code is ever
+  writable and executable at once. A host that gives no memory is `DD_NO_MEMORY`; one that will not seal it is
+  `DD_REFUSED`, and the region stays unsealed and unused.
+
+**What is checked** before a byte becomes code:
+
+- **The shape**: a builder checks its arguments first (`DD_INVALID_ARGUMENT`), and a dimension above
+  `LLMCPU_JIT_MAX_DIM` (INT32_MAX/8), past which a scaled 32-bit displacement could overflow, is `DD_UNSUPPORTED`.
+- **The bytes**: every byte goes through the emitter's `put()`, which drops what does not fit its slice and marks it
+  overflowed; `jit_done` turns that into `DD_LIMIT`, and `jit_place` checks it before the slice is claimed.
+- **The region**: `llmcpu_jit_region_claim` checks the claim's bounds; `jit_place` refuses a full table or a full
+  region with `DD_LIMIT`; padding between kernels is zeroed to `LLMCPU_JIT_ALIGN` (16).
+- **The pointer**: `jit_fn_at` checks that the offset lies in the region and makes the one conversion from data to
+  code. A kernel pointer is valid only once the region is sealed, and nothing calls a kernel before then.
+- **After the seal** nothing is emitted: `llmcpu_jit_find` only reads, and `llmcpu_jit_ensure`, which the tests use to
+  build reference kernels, is `DD_INVALID_ARGUMENT` on a sealed cache.
+
+**The kernels** make no calls and follow the Win64 convention on every platform; on Linux
+`llmcpu_x64_emit_win64_arg_shuffle` moves the System V arguments into Win64's registers first. Each keeps four
+accumulators, since one would leave a thread waiting on each 4-cycle FMA, and ends with `vzeroupper`. The 3-token
+kernels use ymm0 to ymm11, saving xmm6 to xmm15 as Win64 requires, and give each token the 1-row kernel's bits. A
+change in the order of operations is a change in the arithmetic.
+
+**The app's host** (host.c) takes the memory from `sys`: `sys_pages_reserve` and a read-write commit, then
+`sys_pages_protect` to read-execute, `sys_icache_flush`, and `sys_pages_release`; the clock is `sys_monotonic_ns`.
+
+## The forward pass
+
+**One `layer_forward`** serves decoding, prompt batches, embeddings and drafters. `llmcpu_model_forward` is `DD_LIMIT`
+when the tokens do not fit the cache, which is unchanged on failure.
+
+- **The K/V cache** holds token-major rows, BF16 or F32 (`llmcpu_kv_type`). A sliding layer's cache is a ring of
+  window + batch rows rounded up to `LLMCPU_ATTN_BLOCK` (256), position p in row p mod rows. `llmcpu_model_kv_rewind`
+  returns false and changes nothing when a ring has overwritten keys that going back would need; going back to 0
+  always works. Its scratch is sized once, with nothing allocated per token.
+- **Spans** (`llmcpu_model_attn_span`): a causal model's query sees the positions up to its own, and a sliding layer's
+  the last `window` of them; a drafter's query sees every key; a bidirectional model's sees the whole sequence, or the
+  keys within half a window.
+- **Shared K/V** (Gemma 4): `attention.shared_kv_layers` trailing layers read the cache of the last layer of their kind,
+  global or sliding, that owns one; layers [0, `n_layer_kv`) own theirs, and a drafter owns none. A bidirectional model
+  that shares K/V is `DD_UNSUPPORTED`.
+- **Mixture of experts** (Gemma 4): `llmcpu_moe_top_k` picks the experts, a tie going to the lower index, and
+  renormalises their weights. Each chosen expert runs once over every token of the batch that chose it, so its weights
+  stream once a batch; the dense MLP is the shared expert, and the two halves are normalised apart, then summed. A
+  model has at most `LLMCPU_MAX_EXPERTS` (512).
+- **Gated DeltaNet** (qwen35): the recurrent layers are those `attention.recurrent_layers` names, else every layer but
+  each `full_attention_interval`th (4 when unset). Their state sums the whole history, so position 0 clears it and
+  going back takes `llmcpu_model_state_save` and `llmcpu_model_state_restore` ([The session](#the-session)), even when
+  a one-tap convolution has no history of its own.
+- **Embeddings** (`llmcpu_model_embed`): a bidirectional pass over at most `LLMCPU_EMBED_MAX_TOKENS` (8192), pooled
+  and projected; `out.len` keeps a prefix of the vector (Matryoshka), scaled to unit length.
+
+### Batches
+
+A prompt is evaluated `LLMCPU_PREFILL_BATCH` (16) tokens at a time, and **a batch row has decoding's bits**, which is
+what lets speculative decoding change nothing. The 3-token kernels read each weight row once for three tokens and give
+each token the 1-row kernel's bits. Attention runs in `LLMCPU_ATTN_BLOCK` blocks of keys aligned to absolute
+positions, and each block's partials - a weighted sum of V, a maximum and a sum of weights - merge in block order
+whatever the path. No fast-math lets the compiler reorder them. Greedy decoding with a BF16 output matrix runs
+`llmcpu_gemv_bf16w_argmax_f32x`, which keeps a running argmax instead of the logits, a tie going to the lower row.
+
+## The session
+
+- **`llmcpu_session_eval`** appends tokens and evaluates them in batches, checking for a cancel between batches.
+  `DD_LIMIT` changes nothing. A cancel (`DD_CANCELLED`) or a failure puts the context back (`rollback`): the K/V of
+  the tokens it keeps stay, unless a ring has overwritten keys they need, and the prediction is rebuilt when next
+  asked for.
+- **`llmcpu_session_generate`** evaluates its prompt, then samples. An empty prompt continues a context that already
+  ends where generation starts; a cancel during the prompt is `DD_CANCELLED` with the context put back, and one while
+  generating is `DD_OK` with `LLMCPU_STOP_CANCELLED`. It stops at the end of a turn, at `max_tokens`, with the context
+  full, when a callback returns false, or on a cancel. A character cut off part way reaches a later call with an empty
+  prompt.
+- **`llmcpu_session_chat`** and **`llmcpu_session_translate`** build a turn in the model's chat format in scratch, then
+  generate; a turn that does not fit is `DD_LIMIT`, and `llmcpu_session_reset` makes room.
+- **The sampler** defaults to temperature 0.7, top-k 40, top-p 0.95 and min-p 0.05; temperature 0 is greedy. A session
+  given seed 0 takes one from the host's clock.
+- **Going back**: a recurrent model notes its state (`save_recurrent`) before a call evaluates more than one batch, so
+  a cancel between batches can return to it; one batch needs no copy, since a cancel lands before it or not at all.
+  `rollback` returns the context to a length: a recurrent model restores a state noted at or before it, else starts
+  again from 0; others rewind the K/V cache, or start again from 0 when a ring forbids it. `refresh` rebuilds the
+  prediction a cancel lost by evaluating the last token again.
+
+### Speculative decoding
+
+A session given a `draft_model` - Gemma 4's "assistant" GGUFs, a multi-token-prediction drafter made for its target -
+guesses ahead and lets the target check the guesses in one pass (`gen_speculate`):
+
+1. k is the least of `n_draft` (4, or 2 for a mixture-of-experts model; at most 15), the room left in the context and
+   the batch, and the tokens still allowed.
+2. `llmcpu_model_draft_step` guesses one token at a time until an end of turn, k guesses, or a guess the drafter gives
+   less than 0.7 (`llmcpu_session_draft_p_min`).
+3. One `llmcpu_model_forward` runs the last token and the guesses, and `llmcpu_model_logits_batch` gives the target's
+   own prediction after each.
+4. Guesses are kept while each equals the token the target samples, or picks greedily, at its place; the first that
+   differs is replaced by the target's token.
+5. `llmcpu_model_kv_rewind` drops the rejected guesses' K/V; where a ring forbids it, the context is evaluated again
+   from the start.
+
+The drafter's own cache is BF16, one token a pass, and it reads the target's K/V through `kv_ext`;
+`llmcpu_model_draft_link` refuses a drafter made for another model with `DD_UNSUPPORTED`, naming both. Because a batch
+row has decoding's bits, **with Q8_0 or Q4 weights and one seed the text is the same with and without a drafter**.
+
+## mlp
+
+`mlp_config` names the layer widths, the hidden and output activations (`MLP_LINEAR`, `MLP_RELU`, `MLP_TANH`,
+`MLP_SIGMOID`), the optimizer (`MLP_SGD` with momentum, or `MLP_ADAM`) and its settings, `gradient_clip`, the `seed`
+and `max_batch`. `mlp_default_config` is ReLU hidden units, linear outputs, Adam at 0.001 with betas 0.9 and 0.999 and
+epsilon 1e-8, no clipping, momentum 0.9, seed 0 and a batch of 1. The learning rate is set and scaled between steps
+(`mlp_set_learning_rate`, `mlp_scale_learning_rate`), finite and not negative.
+
+### Determinism
+
+**mlp's numbers are binary32 in one fixed order, with no multiply-add contracted**, so a network of ReLU and linear
+units gives the same bits on every supported build; tanh and sigmoid call the C library, whose last bit may differ
+between platforms. A loaded checkpoint goes on training exactly as the saved model would have.
+
+- **Initialisation**: splitmix64 from the 32-bit seed draws uniform values in [-1, 1) on a 2^-23 grid, scaled by
+  sqrt(6/fan): He's for ReLU, Xavier's otherwise. Biases start at 0. Every value comes from the seed; mlp draws
+  nothing of its own.
+- **Forward**: each output is its bias plus the contributions of its inputs in input order, skipping zero inputs.
+- **Backward**: sample by sample in batch order, each layer's gradients row by row, skipping zeros, and each error
+  summed in output order and multiplied by the activation's slope.
+- **Step** (`mlp_network_step`): the pending gradients are scaled to their mean and their squares summed in binary64,
+  so no finite gradient overflows the sum; a sum that is not finite zeroes the gradients and fails. Over a positive
+  `gradient_clip`, the norm scales them down to it. Adam then updates its moments and corrects them by its betas'
+  powers; SGD keeps a velocity, v = momentum·v − rate·g, and adds it to the parameters.
+
+**The contract is a test**: `mlp_training.golden_bits` trains a 3-8-8-2 ReLU network with seed 12345 for 20 steps of
+4 samples, with Adam and with SGD, and compares an FNV-1a hash of the parameters' bits with a recorded value. A change
+that moves the hash changes what a recorded run reproduces, and the numerics' version with it: price-app records its
+own as `PA_DQN_NUMERICS` ([network.h](../../price-app/src/network.h)) in its manifests and model tags, and compares
+it before it uses a saved network.
+
+### The checkpoint
+
+`mlp_save` writes a checkpoint, and `mlp_model_load_size`, `mlp_model_load_init` and `mlp_model_load` read one back.
+A reader accepts exactly what a writer of its version writes, or nothing (`MLP_CHECKPOINT_VERSION` 1):
+
+| Part | What it holds |
+| --- | --- |
+| the magic and version | "CMLP", then a u32 version |
+| the network | u32s: the number of layers, the hidden and output activations, the optimizer |
+| the settings | f32s: the learning rate, beta1, beta2, epsilon, the gradient clip and the momentum |
+| the progress | the u64 step count as two u32 halves, low first; the f32 powers of beta1 and beta2 |
+| the widths | a u32 per layer, at least 2 layers |
+| the state | the parameters, `first_moment`, and `second_moment` for Adam, as binary32 |
+| the CRC | a CRC-32 (zlib's) of everything before it |
+
+Every number is little-endian, and the parts before the widths are 64 bytes. A checkpoint cut short is
+`DD_TRUNCATED`; another version is `DD_UNSUPPORTED`; a bad magic, an unknown optimizer or activation, a bad width, a
+size out of range, bytes after the CRC, a CRC that does not match or settings out of range are `DD_MALFORMED`.
+`max_batch` is not stored: the loader is given one. Saving with gradients pending is `DD_INVALID_ARGUMENT`, so a
+checkpoint always holds a whole step. Writing it atomically - a new file flushed, then moved over the old - is the
+caller's work.
+
+### The Fashion-MNIST example
+
+examples/fashion_mnist trains mlp on Fashion-MNIST's 60,000 pictures and scores it on the 10,000 it has not seen:
+sigmoid hidden units, a softmax over ten linear outputs with a cross-entropy loss, and SGD with momentum, its learning
+rate scaled by `--lr-decay` after every epoch. Its options and defaults are `--hidden 100,50`, `--lr 0.08`,
+`--lr-decay 0.9`, `--momentum 0.9`, `--batch 16`, `--epochs 30` and `--seed 0`, which draws a seed from the clock;
+`--train` and `--test` name the CSV files, data/fashion-mnist_train.csv and data/fashion-mnist_test.csv by default.
+tools/fetch_fashion_mnist.py fetches the data and checks its SHA-256, and `.\dd.ps1 example` fetches, builds and runs
+it with any options after it. torch_baseline.py is the same network in PyTorch, for comparison.
+
+The CTest cases need no download: `fashion_mnist.dataset` writes 400 training and 200 test rows of 32 features to
+test-temp/fashion_mnist, and `fashion_mnist.cleanup` removes them. `runs`, `loads`, `accuracy`, `reproducible` and
+`rejects-invalid-topology` each train for 20 epochs with seed 12345; `accuracy` wants 150 of the 200 right,
+`reproducible` the same printed result twice, and `--hidden 0,50` must fail.
+
+## Where this lives
+
+- **llmcpu**: src/libllmcpu/llmcpu.h; baseline.c (`llmcpu_cpu_supported`, the gates); runtime.h (`llmcpu_run`,
+  `llmcpu_threads`, the data types); model.c (`load_run`, `decode_task`, `encode_chunk`, `prepare_kernels`); model.h
+  (`llmcpu_model_kv_plan_make`, `llmcpu_model_kv_carve`, `llmcpu_model_draft_link`, `llmcpu_model_kv_rewind`,
+  `llmcpu_model_attn_span`, `llmcpu_model_state_save`); model_forward.c (`layer_forward`, `llmcpu_model_embed`);
+  nn_ops.c (`tasks_for`, `split_range`, `llmcpu_moe_top_k`, the quantizers); nn_ops_attn.c (`decode_merge`);
+  session.c (`save_recurrent`, `rollback`, `refresh`, `gen_speculate`).
+- **The JIT**: jit_kernel.h and jit_kernel.c (`bf16_needs`, `quant_needs`, `jit_place`, `jit_fn_at`,
+  `llmcpu_jit_seal`); jit_ops.h (`LLMCPU_JIT_MAX_DIM`) and jit_ops.c (`jit_done`); jit_buffer.c; emitter_x64.c;
+  emitter_x64_posix.c; atomic.h.
+- **mlp**: src/libmlp/mlp.h; mlp.c; mlp_model.h; network.c (`mlp_network_step`); checkpoint.c; the golden bits in
+  tests/mlp_tests.c (`test_golden_bits`).
+- **The app**: src/appllmcpu/app.h and app.c (`app_state_close`); host.h and host.c; platform.h and platform.c
+  (`app_map_file`); download.c (`app_transfer_run`); models.c; chat.c.
+- **The example**: examples/fashion_mnist/main.c; tests/fashion_mnist_data.cmake and fashion_mnist_smoke.cmake.
