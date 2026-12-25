@@ -168,8 +168,8 @@ dd_status mlp_backward(mlp_model* model, dd_view_f32 output_gradients, dd_error*
 
 /* One update with the mean of the pending gradients, over every sample mlp_backward() has taken since the last step:
  * clipped to gradient_clip, then applied by the optimizer. Clears them and forgets the batch kept by a forward pass.
- * Does nothing when none are pending. A mean that is not finite is discarded unapplied, with DD_MALFORMED, and leaves
- * the kept batch alone. */
+ * Does nothing when none are pending. A mean that is not finite, or one whose update would overflow a parameter or the
+ * optimizer's state, is discarded unapplied, with DD_MALFORMED, and leaves the kept batch alone. */
 dd_status mlp_step(mlp_model* model, dd_error* error);
 
 /* Copies the weights and biases of source, which must have the same layer widths and activations (DD_INVALID_ARGUMENT
@@ -180,7 +180,8 @@ dd_status mlp_copy_from(mlp_model* model, const mlp_model* source, dd_error* err
 /* The parameters, as mlp_parameter_count() floats: for each layer after the first, its weights by input - every weight
  * from input 0, one per output, then every one from input 1, ... - then its biases. mlp_set_parameters() replaces them,
  * and forgets the kept batch and pending gradients; mlp_gradients() reads the pending gradients' sums, in the same
- * order. The slice or view must hold exactly that many values (DD_INVALID_ARGUMENT otherwise). */
+ * order. The slice or view must hold exactly that many values (DD_INVALID_ARGUMENT otherwise), and those set must all be
+ * finite (DD_INVALID_ARGUMENT, changing nothing, otherwise). */
 dd_status mlp_parameters(const mlp_model* model, dd_slice_f32 values);
 dd_status mlp_set_parameters(mlp_model* model, dd_view_f32 values);
 dd_status mlp_gradients(const mlp_model* model, dd_slice_f32 values);

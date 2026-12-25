@@ -1208,8 +1208,7 @@ static void test_catalog_download_verification(dd_test* t)
 		    test_write_text(t, part, "junk"))
 		{
 			DD_EXPECT(t, !app_download_model(&test_app, &e, true, &chosen));
-			DD_EXPECT_STR(t, "GGUFold!", test_read(file, buffer));
-			DD_EXPECT_STR(t, "GGUFbad!", test_read(part, buffer));
+			DD_EXPECT(t, !app_is_file(file) && !app_is_file(part)); /* bytes that fail the check are not kept */
 			e.url = test_s("data:application/octet-stream,GGUFgood");
 			DD_EXPECT(t, app_download_model(&test_app, &e, true, &chosen));
 			DD_EXPECT(t, dd_string_eq(app_path_text(&chosen), file));
@@ -1220,6 +1219,14 @@ static void test_catalog_download_verification(dd_test* t)
 			if (test_write_text(t, file, "GGUFbad!") && test_write_text(t, part, "GGUFgood"))
 			{
 				DD_EXPECT(t, !app_download_model(&test_app, &e, false, &chosen));
+				DD_EXPECT(t, app_download_model(&test_app, &e, true, &chosen));
+				DD_EXPECT_STR(t, "GGUFgood", test_read(file, buffer));
+				DD_EXPECT(t, !app_is_file(part));
+			}
+			/* A whole staged file that fails the check, once published, is deleted and downloaded again. */
+			e.url = test_s("data:application/octet-stream,GGUFgood");
+			if (test_write_text(t, file, "GGUFbad!") && test_write_text(t, part, "GGUFbad!"))
+			{
 				DD_EXPECT(t, app_download_model(&test_app, &e, true, &chosen));
 				DD_EXPECT_STR(t, "GGUFgood", test_read(file, buffer));
 				DD_EXPECT(t, !app_is_file(part));

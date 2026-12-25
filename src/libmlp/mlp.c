@@ -574,7 +574,8 @@ dd_status mlp_step(mlp_model* model, dd_error* error)
 	}
 	if (!mlp_network_step(model))
 	{
-		return mlp_fail(error, DD_MALFORMED, "mlp_step: the mean gradient is not finite, and was discarded");
+		return mlp_fail(error, DD_MALFORMED,
+		                "mlp_step: the mean gradient or its update is not finite, and was discarded");
 	}
 	return DD_OK;
 }
@@ -634,6 +635,13 @@ dd_status mlp_set_parameters(mlp_model* model, dd_view_f32 values)
 	if (values.len != parameters.len)
 	{
 		return DD_INVALID_ARGUMENT;
+	}
+	for (size_t k = 0; k < values.len; ++k)
+	{
+		if (!isfinite(values.p[k]))
+		{
+			return DD_INVALID_ARGUMENT;
+		}
 	}
 	memcpy(parameters.p, values.p, values.len * sizeof(float));
 	mlp_network_forget_gradients(model);

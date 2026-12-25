@@ -705,6 +705,13 @@ static void test_gemv_bf16w_argmax_f32x(dd_test* t)
 				}
 			}
 			llmcpu_test_kernels_close(&k);
+			/* A NaN weight makes its row's score NaN: no token is chosen. */
+			bits[n - 1] = 0x7FC0;
+			if (llmcpu_test_kernels_build(t, &k, &w, NULL))
+			{
+				DD_EXPECT(t, llmcpu_gemv_bf16w_argmax_f32x(&w, llmcpu_test_view(x), &threads, scratch) == -1);
+			}
+			llmcpu_test_kernels_close(&k);
 		}
 		llmcpu_test_bytes_free(t, wb);
 		llmcpu_test_floats_free(t, wf);
@@ -714,7 +721,7 @@ static void test_gemv_bf16w_argmax_f32x(dd_test* t)
 	}
 }
 
-/* ---- Q8_0 and Q4_S ------------------------------------------------------------------------------------------------ */
+/* ---- Q8_0 and Q4_S
 
 /* The quantized values a block of 32 recovers are within one step - its scale - of the BF16 originals. */
 static void test_q8_0_quantize_roundtrip(dd_test* t)

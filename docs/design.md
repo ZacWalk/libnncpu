@@ -201,8 +201,11 @@ returns.
 whose callbacks run on its own threads: they write the file under a `sys_mutex` and set a `sys_event`. The calling
 thread waits on the event 100 ms at a time (`APP_DOWNLOAD_WAIT_MS`), reporting progress and watching Ctrl-C, and calls
 `web_async_stop` on a cancel; each network operation may take 60 s (`APP_DOWNLOAD_TIMEOUT_MS`). models.c fetches a
-file into its path plus `.part`, resuming where an earlier fetch stopped, and checks its size, its SHA-256
-(`web_file_verify_sha256`) and its GGUF magic before it renames it into place.
+file into its path plus `.part`, resuming where an earlier fetch stopped, renames it into place, and then checks its
+size, its SHA-256 (`web_file_verify_sha256`) and its GGUF magic while it holds the file open against writes and
+deletes, so the bytes it checked are the bytes at the path. Checking the staged file and renaming it afterwards would
+let another writer change it in between. A published file that fails is deleted; a whole `.part` left by an earlier
+run that fails is fetched once more from the start.
 
 ## The CPU gate
 
@@ -411,7 +414,9 @@ A reader accepts exactly what a writer of its version writes, or nothing (`MLP_C
 
 Every number is little-endian, and the parts before the widths are 64 bytes. A checkpoint cut short is
 `DD_TRUNCATED`; another version is `DD_UNSUPPORTED`; a bad magic, an unknown optimizer or activation, a bad width, a
-size out of range, bytes after the CRC, a CRC that does not match or settings out of range are `DD_MALFORMED`.
+size out of range, bytes after the CRC, a CRC that does not match, settings out of range, or a parameter or optimizer
+state that is not finite (or a negative second moment) are `DD_MALFORMED`. Training never makes such a state: a step
+that would overflow one is refused, and `mlp_set_parameters` takes only finite values.
 `max_batch` is not stored: the loader is given one. Saving with gradients pending is `DD_INVALID_ARGUMENT`, so a
 checkpoint always holds a whole step. Writing it atomically - a new file flushed, then moved over the old - is the
 caller's work.

@@ -211,6 +211,46 @@ static void test_vocab_token_type_integers(dd_test* t)
 	llmcpu_test_vocab_end(&v);
 }
 
+/* A NaN SentencePiece score would leave the merge order undefined: the vocabulary is refused. */
+static void test_vocab_nan_score(dd_test* t)
+{
+	static const llmcpu_test_token tokens[] = {{"<unk>", 2}, {"<s>", 3}, {"</s>", 3}, {"a", 1}, {"b", 1}, {"ab", 1}};
+	static const llmcpu_test_pair strings[] = {{"tokenizer.ggml.model", "llama"}};
+	static const char key[] = "tokenizer.ggml.scores";
+	llmcpu_test_vocab v;
+	llmcpu_test_vocab_begin(t, &v);
+	llmcpu_test_gguf_vocab(&v.file, tokens_of(tokens, sizeof tokens / sizeof tokens[0]), pairs_of(strings, 1),
+	                       strings_of(NULL, 0));
+	const dd_view_u8 file = llmcpu_test_gguf_bytes(&v.file);
+	dd_slice_u8 copy = llmcpu_test_bytes(t, file.len);
+	if (copy.len == file.len && file.len != 0)
+	{
+		size_t at = SIZE_MAX;
+		memcpy(copy.p, file.p, file.len);
+		for (size_t i = 0; i + sizeof key - 1 <= copy.len && at == SIZE_MAX; ++i)
+		{
+			at = memcmp(copy.p + i, key, sizeof key - 1) == 0 ? i + sizeof key - 1 : SIZE_MAX;
+		}
+		/* After the key: the array's type, its element type and its count, then the scores. */
+		at += at == SIZE_MAX ? 0 : 4 + 4 + 8 + 4 * 4;
+		if (DD_EXPECT(t, at != SIZE_MAX && at + 4 <= copy.len))
+		{
+			static const uint8_t nan_bits[] = {0x00, 0x00, 0xC0, 0x7F};
+			llmcpu_gguf g;
+			llmcpu_tokenizer tok;
+			dd_error error;
+			memset(&error, 0, sizeof error);
+			memcpy(copy.p + at, nan_bits, sizeof nan_bits);
+			if (DD_EXPECT_OK(t, llmcpu_gguf_parse(dd_slice_u8_view(copy), &v.arena, &g, &error)))
+			{
+				DD_EXPECT_STATUS(t, DD_MALFORMED, llmcpu_tokenizer_init(&v.arena, &g, &tok, &error));
+			}
+		}
+	}
+	llmcpu_test_bytes_free(t, copy);
+	llmcpu_test_vocab_end(&v);
+}
+
 static void test_vocab_translation_languages(dd_test* t)
 {
 	static const llmcpu_test_token tokens[] = {
@@ -642,6 +682,7 @@ static void test_vocab_encode_counts(dd_test* t)
 static const dd_test_case llmcpu_vocab_cases[] = {
 	{"vocab_user_defined_tokens", test_vocab_user_defined_tokens},
 	{"vocab_token_type_integers", test_vocab_token_type_integers},
+	{"vocab_nan_score", test_vocab_nan_score},
 	{"vocab_translation_languages", test_vocab_translation_languages},
 	{"vocab_pretokenize_qwen", test_vocab_pretokenize_qwen},
 	{"vocab_chatml", test_vocab_chatml},

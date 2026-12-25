@@ -913,16 +913,8 @@ llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmc
 	else
 	{
 		const size_t rows = (size_t)lm_head->ne[1];
-		size_t top = 0;
 		llmcpu_model_gemv(lm_head, hidden, &m->dispatch, scratch);
-		for (size_t r = 1; r < rows; ++r)
-		{
-			if (scratch.p[r] > scratch.p[top])
-			{
-				top = r;
-			}
-		}
-		best = (llmcpu_token)top;
+		best = llmcpu_argmax_f32(llmcpu_view_f32_sub(llmcpu_slice_f32_view(scratch), 0, rows));
 	}
 	llmcpu_perf_end(perf, &m->host, LLMCPU_PERF_LM_HEAD, t0, llmcpu_tensor_weight_bytes(lm_head));
 	return best;

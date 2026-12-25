@@ -35,7 +35,8 @@ void llmcpu_model_logits_batch(const llmcpu_model* m, llmcpu_model_kv_cache* cac
                                bool soft_cap);
 
 /* The most likely token for a final hidden state, without soft-capping the logits (it is monotonic). `scratch` holds
- * n_vocab values; the BF16 path streams instead. Timed into perf when it is not null. */
+ * n_vocab values; the BF16 path streams instead. Timed into perf when it is not null. LLMCPU_TOKEN_NULL when a logit
+ * is NaN or infinite. */
 llmcpu_token llmcpu_model_argmax(const llmcpu_model* m, dd_view_f32 hidden, llmcpu_perf* perf, dd_slice_f32 scratch);
 
 /* MTP drafting with a Gemma 4 "assistant" drafter. One draft step at position `pos`: `token` is the next token, which
