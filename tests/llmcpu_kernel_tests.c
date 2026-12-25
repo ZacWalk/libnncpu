@@ -721,7 +721,7 @@ static void test_gemv_bf16w_argmax_f32x(dd_test* t)
 	}
 }
 
-/* ---- Q8_0 and Q4_S
+/* ---- Q8_0 and Q4_S ---- */
 
 /* The quantized values a block of 32 recovers are within one step - its scale - of the BF16 originals. */
 static void test_q8_0_quantize_roundtrip(dd_test* t)
